@@ -112,11 +112,8 @@ function M.shrinkCache()
 end
 
 local function init()
-    initialized, parsers = pcall(require, 'nvim-treesitter.parsers')
-    if not initialized then
-        return
-    end
-    if parsers.get_parser == nil then
+    _, parsers = pcall(require, 'nvim-treesitter.parsers')
+    if parsers == nil or parsers.get_parser == nil then
         -- NOTE: nvim-treesitter main branch is used.
         -- https://github.com/nvim-treesitter/nvim-treesitter/blob/main/lua/nvim-treesitter/parsers.lua
         parsers = {
