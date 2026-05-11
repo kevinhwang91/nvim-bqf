@@ -114,8 +114,7 @@ end
 local function init()
     _, parsers = pcall(require, 'nvim-treesitter.parsers')
     if parsers == nil or parsers.get_parser == nil then
-        -- NOTE: nvim-treesitter main branch is used.
-        -- https://github.com/nvim-treesitter/nvim-treesitter/blob/main/lua/nvim-treesitter/parsers.lua
+        -- nvim-treesitter isn't present, use native treesitter functions
         parsers = {
             get_parser = function(bufnr, lang)
                 return vim.treesitter.get_parser(bufnr, lang, { error = false })
