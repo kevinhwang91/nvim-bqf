@@ -112,9 +112,11 @@ function M.shrinkCache()
 end
 
 local function init()
-    _, parsers = pcall(require, 'nvim-treesitter.parsers')
-    if parsers == nil or parsers.get_parser == nil then
-        -- nvim-treesitter isn't present, use native treesitter functions
+    local success
+    success, parsers = pcall(require, 'nvim-treesitter.parsers')
+    if not success or parsers.get_parser == nil then
+        -- NOTE: nvim-treesitter main branch is used, or no nvim-treesitter
+        -- use native treesitter functions
         parsers = {
             get_parser = function(bufnr, lang)
                 return vim.treesitter.get_parser(bufnr, lang, { error = false })
