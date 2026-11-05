@@ -1,5 +1,62 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking Changes
+
+- Require Neovim 0.10.4 or later.
+
+### Improvements
+
+- Replace deprecated command, option, highlight, error-output, validation and uv APIs.
+- Use `nvim_win_text_height()` for magic-window measurements and remove internal C/FFI calls.
+- Reuse source Tree-sitter parsers and keep a 48-entry LRU for unloaded files, shrunk
+  to 12 entries on preview close. nvim-treesitter remains optional; its legacy
+  highlight policy and language aliases are honored when available.
+- Validate cached parser contents and keep immutable text trees across preview resets,
+  with bounded highlighter callback registration and cleanup on errors.
+- Use native floating-window titles and minimal styling, and remove legacy version fallbacks.
+- Register and clear all autocommands through Lua APIs with scoped buffer cleanup.
+- Prefer current validation, buffer-scoped autocmd/keymap and tab APIs, with a small
+  compatibility layer for Neovim 0.10.4 and later.
+- Configure window sizes through `nvim_win_set_config()` across supported Neovim versions.
+- Use native Lua keymap callbacks and remove only mappings still owned by bqf.
+- Use namespaced extmark signs and `nvim_set_hl()` for default highlight groups.
+- Use `vim.system()`, `nvim_open_tabpage()` and structured buffer/file commands.
+- Use structured commands for history navigation, Normal-mode actions, captured
+  syntax/text-callback output and window-context restoration.
+- Use `vim.fs.joinpath()`, `vim.w` and `nvim_strwidth()` for paths, window variables and title widths.
+- Export fzf streaming sources as Lua with quoted paths and explicit UTF-8 data.
+
+### Bug Fixes
+
+- Restore predefined BqfSign text/highlight attributes, runtime redefinitions and
+  BqfSignGroup compatibility through Neovim's native named-sign/extmark integration.
+- Preserve both foreground and background ANSI colors, including linked and terminal groups.
+- Respect disabled preview syntax even when the source already has a parser.
+- Preserve both view-adjustment results when executing in another window.
+- Avoid registering duplicate/fallback resize handlers and clean up preview highlighters/timers.
+- Disabling a list preserves other lists' handlers and prevents delayed preview/mouse setup.
+- Initialize the first quickfix/location-list window when loaded by a `FileType qf` package loader.
+- Repeatedly placing a selection sign reuses its extmark instead of leaving duplicate signs.
+- Preserve overlapping/anonymous source highlights and unnamed buffers opened in new tabs.
+- Preserve complex statusline values and UTF-8 text when using fzf.
+- Query location lists and Vimscript text callbacks in the requested window, and avoid
+  mutating the list when selecting its current item.
+- Preserve `noautocmd` for both deletion steps when transferring a preview from a file.
+- Restore preview line numbers and cursorline after minimal-style reconfiguration and buffer switches.
+- Keep fzf results streaming when custom quickfix syntax depends on plugins absent from the headless child.
+- Preserve custom quickfix syntax dependencies and parent colors for fzf lists over 1000 items,
+  including highlight groups with digits and underscores.
+- Restore selection signs on their original rows when returning to a filtered list's history.
+
+### Development
+
+- Add isolated list, preview, line-measurement, Tree-sitter and real fzf regression tests.
+- Add real keyboard/mouse checks and 0.10.4/0.11.0/0.12.0/stable/nightly CI.
+- Check Lua against the selected Neovim's bundled API and uv definitions.
+- Check through Hint severity locally and in CI, including unused locals and argument/assignment diagnostics.
+
 ## [1.1.1] - 2024-02-20
 
 ### Features

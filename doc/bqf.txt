@@ -4,6 +4,23 @@
 
 `URL`: https://github.com/kevinhwang91/nvim-bqf
 
+Requires Neovim 0.10.4 or later.
+
+Preview highlighting uses native Tree-sitter APIs and installed parsers/queries,
+including Neovim's bundled languages. nvim-treesitter is optional. If a parser
+or highlight query is unavailable, the preview uses Vim syntax instead.
+Loaded sources reuse their parser; unloaded files cache preview-buffer parsers,
+up to 48 entries, shrunk to 12 recent entries when preview closes. Cache hits do
+not read preview text. File metadata changes invalidate cached trees. Available
+legacy nvim-treesitter highlight settings and aliases are honored.
+Set preview.delay_syntax to -1 to disable preview syntax highlighting.
+
+Selection signs honor an existing BqfSign sign definition, including text,
+texthl, linehl, numhl and culhl. A default is defined only when absent. Runtime
+redefinitions update existing marks. The sign group is BqfSignGroup.
+
+Window measurements use nvim_win_text_height(); no internal C/FFI calls are used.
+
 `PATH`: ../README.md
 
 |nvim-bqf-default-config|

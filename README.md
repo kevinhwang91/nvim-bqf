@@ -47,6 +47,7 @@ So why not nvim-bqf?
 - [Customize quickfix window (Easter egg)](#customize-quickfix-window-easter-egg)
   - [Format new quickfix](#format-new-quickfix)
   - [Rebuild syntax for quickfix](#rebuild-syntax-for-quickfix)
+- [Development](#development)
 - [Feedback](#feedback)
 - [License](#license)
 
@@ -64,15 +65,18 @@ So why not nvim-bqf?
 
 - [ ] Find a better way to list history and switch to one
 - [ ] Use context field to override the existed configuration
-- [ ] Add tests
+- [x] Add tests
 
 ## Quickstart
 
 ### Requirements
 
-- [Neovim](https://github.com/neovim/neovim) 0.6.1 or later
-- [fzf](https://github.com/junegunn/fzf) (optional, 0.42.0 later)
+- [Neovim](https://github.com/neovim/neovim) 0.10.4 or later
+- [fzf](https://github.com/junegunn/fzf) (optional, 0.56.3 or later)
 - [nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) (optional)
+
+Tree-sitter preview uses Neovim's native APIs and any installed parsers/highlight queries,
+including those bundled with Neovim. nvim-treesitter is an optional way to install more languages.
 
 ### Installation
 
@@ -93,15 +97,17 @@ use {'junegunn/fzf', run = function()
 end
 }
 
--- optional, highly recommended
+-- optional: install parsers for additional languages
 use {'nvim-treesitter/nvim-treesitter', run = ':TSUpdate'}
 ```
 
-The nvim-bqf's preview builds upon the buffers. I highly recommended to use
-[nvim-treesitter](https://github.com/nvim-treesitter/nvim-treesitter) to do syntax for the buffer,
-because vim's syntax is very lagging and is extremely bad for the user experience in large files.
-
-> nvim-bqf has optimized the preview performance for treesitter
+Preview buffers use native Tree-sitter highlighting when a parser and highlight query are
+available, with Vim syntax as a fallback. Loaded sources reuse their parser without changing
+source highlighting. Unloaded files use a 48-entry parser cache, shrunk to 12 recent entries
+when preview closes. Cache hits reuse preview-buffer parsers without reading the preview
+text; file metadata changes invalidate cached trees. Legacy nvim-treesitter
+highlight settings and language aliases are respected when available. `preview.delay_syntax`
+controls both kinds of highlighting; set it to `-1` to disable them.
 
 ### Usage
 
@@ -120,6 +126,13 @@ because vim's syntax is very lagging and is extremely bad for the user experienc
 #### Fzf mode
 
 Press `zf` in quickfix window will enter fzf mode.
+
+The embedded finder uses one row per candidate, with no extra gap, margin or padding.
+On fzf 0.58 or later it also resets the global style preset and uses a literal field
+delimiter; on 0.66 or later it uses a space gutter to preserve quickfix alignment.
+Lists of up to 1000 items use `--sync` to avoid displaying intermediate startup states.
+Larger lists continue streaming and remain searchable while their input is loading.
+Use bqf's `filter.fzf.extra_opts` to override these defaults for the embedded finder.
 
 fzf in nvim-bqf supports `ctrl-t`/`ctrl-x`/`ctrl-v` key bindings that allow you to open up an item
 in a new tab, a new horizontal split, or in a new vertical split.
@@ -449,6 +462,16 @@ hi default BqfSign ctermfg=14 guifg=Cyan
 - `BqfPreviewBufLabel`: The index and count of the buffer under the cursor
 - `BqfSign`: The sign in quickfix window.
 
+Selection signs respect an existing `BqfSign` sign definition. For example:
+
+```lua
+vim.fn.sign_define('BqfSign', {text = '●', texthl = 'DiagnosticWarn'})
+```
+
+The default is registered only when no definition exists. `text`, `texthl`, `linehl`,
+`numhl` and `culhl` are honored; redefining the sign also updates existing selections.
+Selections belong to `BqfSignGroup` and remain isolated from other sign groups.
+
 ## Advanced configuration
 
 ### Customize configuration
@@ -520,12 +543,14 @@ cmd([[
 
 -- https://github.com/mhinz/vim-grepper
 vim.g.grepper = {tools = {'rg', 'grep'}, searchreg = 1}
-cmd(([[
-    aug Grepper
-        au!
-        au User Grepper ++nested %s
-    aug END
-]]):format([[call setqflist([], 'r', {'context': {'bqf': {'pattern_hl': '\%#' . getreg('/')}}})]]))
+api.nvim_create_autocmd('User', {
+    group = api.nvim_create_augroup('Grepper', {clear = true}),
+    pattern = 'Grepper',
+    nested = true,
+    callback = function()
+        fn.setqflist({}, 'r', {context = {bqf = {pattern_hl = [[\%#]] .. fn.getreg('/')}}})
+    end
+})
 
 -- try `gsiw` under word
 cmd([[
@@ -538,15 +563,14 @@ cmd([[
 -- to make bqf work for <Plug>(coc-references)
 
 -- vim.schedule(function()
---     cmd('au! CocFzfLocation User CocLocationsChange')
+--     api.nvim_clear_autocmds({group = 'CocFzfLocation', event = 'User', pattern = 'CocLocationsChange'})
 -- end)
 vim.g.coc_enable_locationlist = 0
-cmd([[
-    aug Coc
-        au!
-        au User CocLocationsChange lua _G.jumpToLoc()
-    aug END
-]])
+api.nvim_create_autocmd('User', {
+    group = api.nvim_create_augroup('Coc', {clear = true}),
+    pattern = 'CocLocationsChange',
+    callback = function() _G.jumpToLoc() end
+})
 
 cmd([[
     nmap <silent> gr <Plug>(coc-references)
@@ -699,6 +723,43 @@ hi def link qfNote DiagnosticHint
 
 let b:current_syntax = 'qf'
 ```
+
+## Development
+
+Run `make test` with Neovim 0.10.4 or later. The tests use isolated embedded instances with an
+attached virtual UI, including real scrolling keys and mouse clicks. C and Lua parsers bundled
+with the official Neovim releases are used for Tree-sitter checks.
+
+To include real fzf terminal tests, supply the directory containing its Vim plugin:
+
+```sh
+make test FZF_RTP=/path/to/fzf
+make test NVIM=/path/to/another/nvim FZF_RTP=/path/to/fzf
+make lint
+```
+
+Without `FZF_RTP`, fzf integration tests report a skip. `make lint` requires `lua-language-server`
+on PATH, checks through Hint level (including unused locals), and uses the API definitions bundled
+with the selected `NVIM` (Neovim 0.12 or later supplies the complete definitions used here).
+The editor-only `types` library adds valid window-event signatures for
+LuaLS versions with a large-union checking limit; runtime behavior is unchanged. CI checks the minimum
+supported release, 0.11.0, 0.12.0, latest stable and nightly against fzf 0.56.3 and 0.74.5. Hint-level lint
+runs on 0.12.0, stable and nightly. See [API compatibility](doc/api-compatibility.md) for API choices.
+
+Lua formatting follows `.editorconfig` through Lua Language Server's LSP
+formatting interface. These targets require Neovim and `lua-language-server` on
+PATH; logs and server metadata stay under `DEPS` (default: `build`). Override
+`NVIM` or `LUA_LS_BIN` to select another executable:
+
+```sh
+make format
+make format-check
+make format LUA_LS_BIN=/path/to/lua-language-server
+```
+
+These targets include tracked and unignored Lua files, including tests and fixtures,
+and exclude ignored build dependencies. `format-check` reports differences without
+writing files.
 
 ## Feedback
 
