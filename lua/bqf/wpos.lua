@@ -18,7 +18,7 @@ M.POS = POS
 
 ---
 ---@param winlayout table
----@param parent table
+---@param parent? table
 ---@param winid number
 ---@param level? number
 ---@param index? number
@@ -40,66 +40,36 @@ local function nodeInfo(winlayout, parent, winid, level, index)
     end
 end
 
-local function adjacentWins(winlayout, isBottom)
-    local wins = {}
+local function adjacentWins(winlayout, isBottom, wins)
+    wins = wins or {}
     local ind, tbl = winlayout[1], winlayout[2]
     if ind == 'leaf' then
-        wins = {tbl}
+        wins[#wins + 1] = tbl
     elseif ind == 'col' then
-        wins = adjacentWins(tbl[isBottom and #tbl or 1], isBottom)
+        adjacentWins(tbl[isBottom and #tbl or 1], isBottom, wins)
     else
         for i = 1, #tbl do
-            local wins2 = adjacentWins(tbl[i], isBottom)
-            for j = 1, #wins2 do
-                wins[#wins + 1] = wins2[j]
-            end
+            adjacentWins(tbl[i], isBottom, wins)
         end
     end
     return wins
 end
 
----
----@return number[]
-function M.findBottomWins()
-    return adjacentWins(fn.winlayout(), true)
-end
-
----
+---@param layout table
 ---@param winid number
 ---@param owinid number
----@return number[]
-function M.findAdjacentWins(winid, owinid)
-    local wins = {}
-    local relPos, absPos = unpack(M.getPos(winid, owinid))
-    if relPos == POS.ABOVE or relPos == POS.BELOW then
-        wins = {owinid}
-    elseif absPos == POS.TOP or absPos == POS.BOTTOM then
-        local nest = fn.winlayout()[2]
-        if absPos == POS.TOP then
-            wins = adjacentWins(nest[2], false)
-        else
-            wins = adjacentWins(nest[#nest - 1], true)
-        end
-    end
-    return wins
-end
-
----
----@param winid number
----@param owinid number
----@return number[]
-function M.getPos(winid, owinid)
-    local layout = fn.winlayout()
+---@return number, number
+local function getPos(layout, winid, owinid)
     local nested = layout[2]
     local relPos, absPos = POS.UNKNOWN, POS.UNKNOWN
     if type(nested) ~= 'table' or #nested < 2 then
-        return {relPos, absPos}
+        return relPos, absPos
     end
     local parentLayout, childLevel, childIndex = nodeInfo(layout, nil, winid)
 
     -- winid doesn't exist in current tabpage
     if not parentLayout or type(parentLayout) ~= 'table' then
-        return {relPos, absPos}
+        return relPos, absPos
     end
     local parentIndicator, childLayout = unpack(parentLayout)
     if childLevel == 1 then
@@ -117,25 +87,49 @@ function M.getPos(winid, owinid)
             end
         end
     end
-    for i, wly in ipairs(childLayout) do
-        if wly[1] == 'leaf' and wly[2] == owinid then
-            local offsetIndex = i - childIndex
-            if parentIndicator == 'col' then
-                if offsetIndex == 1 then
-                    relPos = POS.ABOVE
-                elseif offsetIndex == -1 then
-                    relPos = POS.BELOW
-                end
-            elseif parentIndicator == 'row' then
-                if offsetIndex == 1 then
-                    relPos = POS.LEFT
-                elseif offsetIndex == -1 then
-                    relPos = POS.RIGHT
-                end
-            end
+    local after, before = childLayout[childIndex + 1], childLayout[childIndex - 1]
+    local offset
+    if after and after[1] == 'leaf' and after[2] == owinid then
+        offset = 1
+    elseif before and before[1] == 'leaf' and before[2] == owinid then
+        offset = -1
+    end
+    if offset then
+        if parentIndicator == 'col' then
+            relPos = offset == 1 and POS.ABOVE or POS.BELOW
+        elseif parentIndicator == 'row' then
+            relPos = offset == 1 and POS.LEFT or POS.RIGHT
         end
     end
-    return {relPos, absPos}
+    return relPos, absPos
+end
+
+---@return number[]
+function M.findBottomWins()
+    return adjacentWins(fn.winlayout(), true)
+end
+
+---@param winid number
+---@param owinid number
+---@return number[]
+function M.getPos(winid, owinid)
+    return {getPos(fn.winlayout(), winid, owinid)}
+end
+
+---@param winid number
+---@param owinid number
+---@return number[]
+function M.findAdjacentWins(winid, owinid)
+    local layout = fn.winlayout()
+    local relPos, absPos = getPos(layout, winid, owinid)
+    if relPos == POS.ABOVE or relPos == POS.BELOW then
+        return {owinid}
+    elseif absPos == POS.TOP or absPos == POS.BOTTOM then
+        local nested = layout[2]
+        local bottom = absPos == POS.BOTTOM
+        return adjacentWins(nested[bottom and #nested - 1 or 2], bottom)
+    end
+    return {}
 end
 
 return M

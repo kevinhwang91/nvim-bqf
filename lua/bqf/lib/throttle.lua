@@ -1,7 +1,8 @@
-local uv = vim.loop
+local validate = require('bqf.compat').validate
+local uv = vim.uv
 
 ---@class BqfThrottle
----@field timer userdata
+---@field timer uv.uv_timer_t?
 ---@field fn function
 ---@field pendingArgs? table
 ---@field limit number
@@ -17,11 +18,12 @@ local Throttle = {}
 ---@param noTrailing? boolean
 ---@return BqfThrottle
 function Throttle:new(fn, limit, noLeading, noTrailing)
-    vim.validate({fn = {fn, 'function'}, limit = {limit, 'number'},
-                  noLeading = {noLeading, 'boolean', true},
-                  noTrailing = {noTrailing, 'boolean', true}})
+    validate('fn', fn, 'function')
+    validate('limit', limit, 'number')
+    validate('noLeading', noLeading, 'boolean', true)
+    validate('noTrailing', noTrailing, 'boolean', true)
     assert(not (noLeading and noTrailing),
-           [[The values of noLeading and noTrailing can't be all true]])
+        [[The values of noLeading and noTrailing can't be all true]])
     local o = setmetatable({}, self)
     o.timer = nil
     o.fn = vim.schedule_wrap(fn)
@@ -35,7 +37,7 @@ end
 function Throttle:call(...)
     local timer = self.timer
     if not timer then
-        ---@type userdata
+        ---@type uv.uv_timer_t
         timer = uv.new_timer()
         self.timer = timer
         local limit = self.limit
@@ -60,7 +62,8 @@ end
 function Throttle:cancel()
     local timer = self.timer
     if timer then
-        if timer:has_ref() and not timer:is_closing() then
+        -- Unreferenced timers still need to be closed.
+        if not timer:is_closing() then
             timer:close()
         end
     end

@@ -4,10 +4,10 @@ local api = vim.api
 local fn = vim.fn
 local cmd = vim.cmd
 
-local qfs    = require('bqf.qfwin.session')
-local wpos   = require('bqf.wpos')
+local qfs = require('bqf.qfwin.session')
+local wpos = require('bqf.wpos')
 local config = require('bqf.config')
-local utils  = require('bqf.utils')
+local utils = require('bqf.utils')
 
 local autoResizeHeight
 local POS
@@ -25,11 +25,11 @@ local function fixDefaultQf(qwinid, pwinid, qfType, qfPos)
                 end
             end
             local aboveHeight = api.nvim_win_get_height(aboveWinid)
-            cmd('winc J')
+            cmd.wincmd({'J'})
             for winid, value in pairs(heifixTbl) do
                 vim.wo[winid].winfixheight = value
             end
-            api.nvim_win_set_height(aboveWinid, aboveHeight)
+            api.nvim_win_set_config(aboveWinid, {height = aboveHeight})
             qfPos = wpos.getPos(qwinid, pwinid)
         end
     end
@@ -41,9 +41,9 @@ local function adjustWidth(qwinid, pwinid, qfPos)
     if vim.o.winwidth > qfWidth then
         if qfPos[1] == POS.RIGHT then
             local width = api.nvim_win_get_width(pwinid) - (vim.o.winwidth - qfWidth)
-            api.nvim_win_set_width(pwinid, width)
+            api.nvim_win_set_config(pwinid, {width = width})
         else
-            api.nvim_win_set_width(qwinid, vim.o.winwidth)
+            api.nvim_win_set_config(qwinid, {width = vim.o.winwidth})
         end
     end
 end
@@ -53,10 +53,10 @@ local function adjustHeight(qwinid, pwinid, qfPos)
     local size = math.max(qlist:getQfList({size = 0}).size, 1)
     local qfHeight = api.nvim_win_get_height(qwinid)
     local incHeight = 0
-    local ok, initHeight = pcall(api.nvim_win_get_var, qwinid, 'initHeight')
-    if not ok then
+    local initHeight = vim.w[qwinid].initHeight
+    if initHeight == nil then
         initHeight = qfHeight
-        api.nvim_win_set_var(qwinid, 'initHeight', initHeight)
+        vim.w[qwinid].initHeight = initHeight
     end
     if qfHeight < initHeight then
         incHeight = initHeight - qfHeight
@@ -73,10 +73,10 @@ local function adjustHeight(qwinid, pwinid, qfPos)
 
     local relPos, absPos = unpack(qfPos)
     if relPos == POS.ABOVE or absPos == POS.TOP or absPos == POS.BOTTOM then
-        api.nvim_win_set_height(qwinid, api.nvim_win_get_height(qwinid) + incHeight)
+        api.nvim_win_set_config(qwinid, {height = api.nvim_win_get_height(qwinid) + incHeight})
     elseif relPos == POS.BELOW then
         vim.wo[qwinid].winfixheight = false
-        api.nvim_win_set_height(pwinid, api.nvim_win_get_height(pwinid) - incHeight)
+        api.nvim_win_set_config(pwinid, {height = api.nvim_win_get_height(pwinid) - incHeight})
         vim.wo[qwinid].winfixheight = true
     end
 end

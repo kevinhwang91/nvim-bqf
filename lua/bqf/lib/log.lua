@@ -8,7 +8,6 @@
 ---@field path string
 local Log = {}
 local fn = vim.fn
-local uv = vim.loop
 
 local levelMap
 local levelNr
@@ -63,13 +62,9 @@ local function inspect(v)
     return s
 end
 
-local function pathSep()
-    return uv.os_uname().sysname == 'Windows_NT' and [[\]] or '/'
-end
-
 local function init()
     local logDir = fn.stdpath('cache')
-    Log.path = table.concat({logDir, 'bqf.log'}, pathSep())
+    Log.path = vim.fs.joinpath(logDir, 'bqf.log')
     local logDateFmt = '%y-%m-%d %T'
 
     fn.mkdir(logDir, 'p')

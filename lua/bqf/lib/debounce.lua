@@ -1,7 +1,8 @@
-local uv = vim.loop
+local validate = require('bqf.compat').validate
+local uv = vim.uv
 
 ---@class BqfDebounce
----@field timer userdata
+---@field timer uv.uv_timer_t?
 ---@field fn function
 ---@field args table
 ---@field wait number
@@ -15,8 +16,9 @@ local Debounce = {}
 ---@param leading? boolean
 ---@return BqfDebounce
 function Debounce:new(fn, wait, leading)
-    vim.validate({fn = {fn, 'function'}, wait = {wait, 'number'},
-                  leading = {leading, 'boolean', true}})
+    validate('fn', fn, 'function')
+    validate('wait', wait, 'number')
+    validate('leading', leading, 'boolean', true)
     local o = setmetatable({}, self)
     o.timer = nil
     o.fn = vim.schedule_wrap(fn)
@@ -30,7 +32,7 @@ function Debounce:call(...)
     local timer = self.timer
     self.args = {...}
     if not timer then
-        ---@type userdata
+        ---@type uv.uv_timer_t
         timer = uv.new_timer()
         self.timer = timer
         local wait = self.wait
@@ -50,11 +52,10 @@ end
 function Debounce:cancel()
     local timer = self.timer
     if timer then
-        if timer:has_ref() then
+        -- Unreferenced timers still need to be closed.
+        if not timer:is_closing() then
             timer:stop()
-            if not timer:is_closing() then
-                timer:close()
-            end
+            timer:close()
         end
         self.timer = nil
     end

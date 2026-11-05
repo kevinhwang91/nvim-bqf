@@ -27,7 +27,7 @@ end
 --- Check out 'void scroll_to_fraction(win_T *wp, int prev_height)' in window.c for more details.
 ---@param fraction number
 ---@param ctx table
----@param lsizeObj BqfLFFI|BqfLNonFFI
+---@param lsizeObj BqfLSize
 ---@return number
 local function evaluateWrow(fraction, ctx, lsizeObj)
     local height = ctx.height
@@ -81,7 +81,7 @@ end
 ---
 ---@param fractionList number[]
 ---@param ctx table
----@param lsizeObj BqfLFFI|BqfLNonFFI
+---@param lsizeObj BqfLSize
 ---@return number[]
 local function doFilter(fractionList, ctx, lsizeObj)
     local t = {}
@@ -104,7 +104,7 @@ end
 --- And we can use this feature to find out the possible fraction with changing window height.
 --- Check out 'void scroll_to_fraction(win_T *wp, int prev_height)' in window.c for more details.
 ---@param fractionList number[]
----@param lsizeObj BqfLFFI|BqfLNonFFI
+---@param lsizeObj BqfLSize
 ---@param maxHeight? number
 ---@return number[]
 local function filterFraction(fractionList, lsizeObj, maxHeight)
@@ -124,7 +124,7 @@ local function filterFraction(fractionList, lsizeObj, maxHeight)
     local lastWinView = fn.winsaveview()
     while #fractionList > 1 and h > minHeight and h < maxHeight do
         h = asc and h + 1 or h - 1
-        api.nvim_win_set_height(0, h)
+        api.nvim_win_set_config(0, {height = h})
         if asc and api.nvim_win_get_height(0) ~= h then
             break
         end
@@ -141,7 +141,7 @@ local function filterFraction(fractionList, lsizeObj, maxHeight)
     end
 
     if h ~= height then
-        api.nvim_win_set_height(0, height)
+        api.nvim_win_set_config(0, {height = height})
     end
     return fractionList
 end
@@ -198,10 +198,10 @@ end
 ---
 ---@param winid number
 ---@param topline number
----@param lsizes BqfLFFI|BqfLNonFFI
+---@param lsizes number
 ---@return number, number
 function M.tuneTop(winid, topline, lsizes)
-    return utils.winCall(winid, function()
+    local result = utils.winCall(winid, function()
         local iStart, iEnd, iInc, shouldContinue, len
         local foldedOtherLnum
 
@@ -273,8 +273,9 @@ function M.tuneTop(winid, topline, lsizes)
             fill = lsizeObj:fillSize(topline)
         end
         log.debug('topline:', topline, 'fill:', fill)
-        return topline, fill
+        return {topline, fill}
     end)
+    return result[1], result[2]
 end
 
 return M

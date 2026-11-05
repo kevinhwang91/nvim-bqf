@@ -3,7 +3,8 @@ local M = {}
 local api = vim.api
 local fn = vim.fn
 local cmd = vim.cmd
-local uv = vim.loop
+local bufOpts = require('bqf.compat').bufOpts
+local uv = vim.uv
 
 local mgws = require('bqf.magicwin.session')
 local wpos = require('bqf.wpos')
@@ -11,16 +12,28 @@ local utils = require('bqf.utils')
 local log = require('bqf.lib.log')
 local mcore = require('bqf.magicwin.core')
 local config = require('bqf.config')
+local group = api.nvim_create_augroup('BqfMagicWin', {clear = true})
+local winEnterEvents = {}
 
 local mayEnable
 
 local POS = wpos.POS
 local LNUM = {KEEP = 0, UP = 1, DOWN = 2}
 
+local function clearWinEnter(qbufnr)
+    local id = winEnterEvents[qbufnr]
+    if id then
+        api.nvim_del_autocmd(id)
+        winEnterEvents[qbufnr] = nil
+    end
+end
+
 local function registerWinEnter(qwinid)
     local qbufnr = api.nvim_win_get_buf(qwinid)
-    cmd(('au BqfMagicWin WinEnter * %s'):format(
-        ([[lua require('bqf.magicwin.handler').resetWinView(%d)]]):format(qbufnr)))
+    clearWinEnter(qbufnr)
+    winEnterEvents[qbufnr] = api.nvim_create_autocmd('WinEnter', {
+        group = group, callback = function() M.resetWinView(qbufnr) end
+    })
     -- check out whether current window is not a quickfix window.
     -- WinEnter event can't be fired if run quickfix command outside the quickfix window.
     vim.schedule(function()
@@ -151,7 +164,7 @@ function M.resetWinView(qbufnr)
     end
 
     vim.schedule(function()
-        cmd('au! BqfMagicWin WinEnter')
+        clearWinEnter(qbufnr)
         if not utils.isWinValid(qwinid) then
             return
         end
@@ -166,7 +179,11 @@ function M.resetWinView(qbufnr)
                         fn.setpos([['']], {0, lnum, col, 0})
                     else
                         api.nvim_win_set_cursor(0, {lnum, col})
-                        cmd(('noa norm! %s'):format(aws.tuneLnum == LNUM.UP and 'zb' or 'zt'))
+                        cmd.normal({
+                            aws.tuneLnum == LNUM.UP and 'zb' or 'zt',
+                            bang = true,
+                            mods = {noautocmd = true}
+                        })
                     end
                 end)
                 aws.winView = {}
@@ -194,9 +211,10 @@ local function keepContext(func)
     if lastWinNr ~= fn.winnr('#') then
         local lastWinid = fn.win_getid(lastWinNr)
         local curWinid = api.nvim_get_current_win()
-        local noaSetWin = 'noa call nvim_set_current_win(%d)'
-        cmd((noaSetWin):format(lastWinid))
-        cmd((noaSetWin):format(curWinid))
+        -- These switches restore the alternate window, so a temporary win_call
+        -- would not have the same effect. Keep events suppressed for both.
+        cmd.call({('nvim_set_current_win(%d)'):format(lastWinid), mods = {noautocmd = true}})
+        cmd.call({('nvim_set_current_win(%d)'):format(curWinid), mods = {noautocmd = true}})
     end
 
     if winWidthNeedBak then
@@ -226,9 +244,18 @@ local function revertOpeningWins(qwinid, pwinid, qfPos, layoutCallback)
                 if scrollOff ~= 0 then
                     -- turn off scrolloff to prepare for guessing bwrow
                     vim.wo[winid].scrolloff = 0
-                    cmd(('au BqfMagicWin WinLeave * ++once %s')
-                        :format(([[lua vim.schedule(function() if vim.api.nvim_win_is_valid(%d) then vim.wo[%d].scrolloff = %d end end)]])
-                            :format(winid, winid, scrollOff)))
+                    local restoreWinid = winid
+                    api.nvim_create_autocmd('WinLeave', {
+                        group = group,
+                        once = true,
+                        callback = function()
+                            vim.schedule(function()
+                                if api.nvim_win_is_valid(restoreWinid) then
+                                    vim.wo[restoreWinid].scrolloff = scrollOff
+                                end
+                            end)
+                        end
+                    })
                 end
 
                 bwrows[winid] = guessBwrow(qwinid, winid)
@@ -262,7 +289,7 @@ local function revertClosingWins(qwinid, pwinid, qfPos, layoutCallback)
             local topline, topfill = winView.topline, winView.topfill
             if qfPos[1] == POS.ABOVE or qfPos[2] == POS.TOP then
                 topline, topfill = mcore.tuneTop(winid, topline,
-                                                 api.nvim_win_get_height(qwinid) + 1 + topfill)
+                    api.nvim_win_get_height(qwinid) + 1 + topfill)
             end
             aws.winView.topline, aws.winView.topfill = topline, topfill
         end
@@ -349,9 +376,9 @@ function M.close(winid, lastWinid, bufnr)
         end
 
         if relPos == POS.RIGHT and winL ~= winnr then
-            api.nvim_win_set_width(lastWinid, wwid + pwid + 1)
+            api.nvim_win_set_config(lastWinid, {width = wwid + pwid + 1})
         elseif relPos == POS.BELOW and winJ ~= winnr then
-            api.nvim_win_set_height(lastWinid, whei + phei + 1)
+            api.nvim_win_set_config(lastWinid, {height = whei + phei + 1})
         end
     end)
 
@@ -374,34 +401,27 @@ function M.attach(winid, lastWinid, bufnr, layoutCallback)
     lastWinid = lastWinid or fn.win_getid(fn.winnr('#'))
     bufnr = bufnr or api.nvim_win_get_buf(winid)
     open(winid, lastWinid, layoutCallback)
-    cmd(([[
-        aug BqfMagicWin
-            au! * <buffer>
-            au WinClosed <buffer> ++nested lua require('bqf.magicwin.handler').close(%d, %d, %d)
-        aug END
-    ]]):format(winid, lastWinid, bufnr))
+    api.nvim_clear_autocmds(bufOpts({group = group, buf = bufnr}))
+    api.nvim_create_autocmd('WinClosed', bufOpts({
+        group = group,
+        buf = bufnr,
+        nested = true,
+        callback = function() M.close(winid, lastWinid, bufnr) end
+    }))
 end
 
 ---
 ---@param bufnr number
 function M.detach(bufnr)
-    cmd(([[au! BqfMagicWin * <buffer=%d>]]):format(bufnr))
+    api.nvim_clear_autocmds(bufOpts({group = group, buf = bufnr}))
+    clearWinEnter(bufnr)
     mgws:clean(bufnr)
 end
 
 local function init()
-    cmd([[
-        aug BqfMagicWin
-            au!
-        aug END
-    ]])
-
     local enable = config.magic_window
-    local hasSplitkeep = pcall(function()
-        return vim.o.splitkeep
-    end)
     mayEnable = function()
-        return enable and (not hasSplitkeep or vim.o.splitkeep == 'cursor')
+        return enable and vim.o.splitkeep == 'cursor'
     end
 end
 

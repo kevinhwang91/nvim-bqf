@@ -1,11 +1,11 @@
+local validate = require('bqf.compat').validate
 ---@class BqfUtils
 local M = {}
 local api = vim.api
 local fn = vim.fn
 local cmd = vim.cmd
-local uv = vim.loop
+local uv = vim.uv
 
----
 ---@return fun(): boolean
 M.has08 = (function()
     local has08
@@ -55,10 +55,7 @@ end)()
 ---@param winid? number
 ---@return boolean
 function M.hasWinBar(winid)
-    local ok, res = pcall(function()
-        return vim.wo[winid].winbar ~= ''
-    end)
-    return ok and res
+    return vim.wo[winid or 0].winbar ~= ''
 end
 
 local function colorToCSI24b(colorNum, fg)
@@ -78,10 +75,10 @@ end
 function M.syntaxList(bufnr)
     local list = {}
     local synInfo = api.nvim_buf_call(bufnr, function()
-        return api.nvim_exec('syn', true)
+        return api.nvim_cmd({cmd = 'syntax'}, {output = true})
     end)
     for line in vim.gsplit(synInfo, '\n') do
-        local name = line:match('^(%a+)%s*xxx ')
+        local name = line:match('^(%S+)%s+xxx ')
         if name then
             table.insert(list, name)
         end
@@ -107,61 +104,67 @@ local ansi = {
 ---@param defaultBg? string
 ---@return string
 function M.renderStr(str, groupName, defaultFg, defaultBg)
-    vim.validate({
-        str = {str, 'string'},
-        groupName = {groupName, 'string'},
-        defaultFg = {defaultFg, 'string', true},
-        defaultBg = {defaultBg, 'string', true}
-    })
+    validate('str', str, 'string')
+    validate('groupName', groupName, 'string')
+    validate('defaultFg', defaultFg, 'string', true)
+    validate('defaultBg', defaultBg, 'string', true)
     local gui = vim.o.termguicolors
-    local ok, hl = pcall(api.nvim_get_hl_by_name, groupName, gui)
-    if not ok or
-        not (hl.foreground or hl.background or hl.reverse or hl.bold or hl.italic or hl.underline) then
+    local ok, hl = pcall(api.nvim_get_hl, 0, {name = groupName, link = false, create = false})
+    if not ok then
         return str
     end
+    local attrs = gui and hl or (hl.cterm or {})
     local fg, bg
-    if hl.reverse then
-        fg = hl.background ~= nil and hl.background or nil
-        bg = hl.foreground ~= nil and hl.foreground or nil
+    if gui then
+        fg, bg = hl.fg, hl.bg
     else
-        fg = hl.foreground
-        bg = hl.background
+        fg, bg = hl.ctermfg, hl.ctermbg
     end
-    local escapePrefix = ('\027[%s%s%s'):format(hl.bold and ';1' or '', hl.italic and ';3' or '',
-                                                hl.underline and ';4' or '')
-
+    if not (fg or bg or attrs.reverse or attrs.bold or attrs.italic or attrs.underline) then
+        return str
+    end
+    if attrs.reverse then
+        fg, bg = bg, fg
+    end
+    local codes = {}
+    if attrs.bold then
+        table.insert(codes, '1')
+    end
+    if attrs.italic then
+        table.insert(codes, '3')
+    end
+    if attrs.underline then
+        table.insert(codes, '4')
+    end
     local colorToCSI = gui and colorToCSI24b or colorToCSI8b
-    local escapeFg, escapeBg = '', ''
-    if fg and type(fg) == 'number' then
-        escapeFg = ';' .. colorToCSI(fg, true)
+    if type(fg) == 'number' then
+        table.insert(codes, colorToCSI(fg, true))
     elseif defaultFg and ansi[defaultFg] then
-        escapeFg = tostring(ansi[defaultFg])
+        table.insert(codes, tostring(ansi[defaultFg]))
     end
-    if bg and type(bg) == 'number' then
-        escapeFg = ';' .. colorToCSI(bg, false)
+    if type(bg) == 'number' then
+        table.insert(codes, colorToCSI(bg, false))
     elseif defaultBg and ansi[defaultBg] then
-        escapeFg = tostring(ansi[defaultFg])
+        table.insert(codes, tostring(ansi[defaultBg] + 10))
     end
-
-    return ('%s%s%sm%s\027[m'):format(escapePrefix, escapeFg, escapeBg, str)
+    return ('\027[%sm%s\027[m'):format(table.concat(codes, ';'), str)
 end
 
 function M.zz()
     local lnum1, lcount = api.nvim_win_get_cursor(0)[1], api.nvim_buf_line_count(0)
-    local zb = 'keepj norm! %dzb'
     if lnum1 == lcount then
-        cmd(zb:format(lnum1))
+        cmd.normal({('%dzb'):format(lnum1), bang = true, mods = {keepjumps = true}})
         return
     end
-    cmd('norm! zvzz')
+    cmd.normal({'zvzz', bang = true})
     lnum1 = api.nvim_win_get_cursor(0)[1]
-    cmd('norm! L')
+    cmd.normal({'L', bang = true})
     local lnum2 = api.nvim_win_get_cursor(0)[1]
-    if lnum2 + fn.getwinvar(0, '&scrolloff') >= lcount then
-        cmd(zb:format(lnum2))
+    if lnum2 + M.scrolloff(0) >= lcount then
+        cmd.normal({('%dzb'):format(lnum2), bang = true, mods = {keepjumps = true}})
     end
     if lnum1 ~= lnum2 then
-        cmd('keepj norm! ``')
+        cmd.normal({'``', bang = true, mods = {keepjumps = true}})
     end
 end
 
@@ -208,9 +211,9 @@ end
 function M.lspRangeToPosList(range)
     local startLine, startChar, endLine, endChar
     if not pcall(function()
-        startLine, startChar = range.start.line, range.start.character
-        endLine, endChar = range['end'].line, range['end'].character
-    end) then
+            startLine, startChar = range.start.line, range.start.character
+            endLine, endChar = range['end'].line, range['end'].character
+        end) then
         return {}
     end
     local lnum, endLnum = startLine + 1, endLine + 1
@@ -224,10 +227,10 @@ end
 function M.patternToPosList(pattern)
     local lnum, col, endLnum, endCol
     if not pcall(function()
-        lnum, col = unpack(fn.searchpos(pattern, 'cn'))
-        endLnum, endCol = unpack(fn.searchpos(pattern, 'cen'))
-        endCol = endCol + 1
-    end) then
+            lnum, col = unpack(fn.searchpos(pattern, 'cn'))
+            endLnum, endCol = unpack(fn.searchpos(pattern, 'cen'))
+            endCol = endCol + 1
+        end) then
         return {}
     end
     return rangeToPosList(lnum, col, endLnum, endCol)
@@ -239,7 +242,9 @@ end
 ---@param prior? number
 ---@return number[]
 function M.matchAddPos(hl, plist, prior)
-    vim.validate({hl = {hl, 'string'}, plist = {plist, 'table'}, prior = {prior, 'number', true}})
+    validate('hl', hl, 'string')
+    validate('plist', plist, 'table')
+    validate('prior', prior, 'number', true)
     prior = prior or 10
 
     local ids = {}
@@ -263,7 +268,7 @@ end
 function M.getWinInfo(winid)
     local winfos = fn.getwininfo(winid)
     assert(type(winfos) == 'table' and #winfos == 1,
-           '`getwininfo` expected 1 table with single element.')
+        '`getwininfo` expected 1 table with single element.')
     return winfos[1]
 end
 
@@ -295,30 +300,14 @@ end
 function M.winCall(winid, f)
     if winid == 0 or winid == api.nvim_get_current_win() then
         return f()
-    elseif api.nvim_win_call then
-        return api.nvim_win_call(winid, f)
     else
-        local nr = fn.winnr('#')
-        local lastWinid
-        if nr > 0 then
-            lastWinid = fn.win_getid(nr)
-        end
-        local curWinid = api.nvim_get_current_win()
-        local noaSetWin = 'noa call nvim_set_current_win(%d)'
-        cmd(noaSetWin:format(winid))
-        local r = {pcall(f)}
-        if lastWinid then
-            cmd(noaSetWin:format(lastWinid))
-        end
-        cmd(noaSetWin:format(curWinid))
-        assert(r[1], r[2])
-        return unpack(r, 2)
+        return api.nvim_win_call(winid, f)
     end
 end
 
 local function synKeyword(bufnr)
     local synInfo = api.nvim_buf_call(bufnr, function()
-        return api.nvim_exec('syn iskeyword', true)
+        return api.nvim_cmd({cmd = 'syntax', args = {'iskeyword'}}, {output = true})
     end)
     local isKeyword = synInfo:match('^syntax iskeyword (.+)')
     if not isKeyword or isKeyword == '' or isKeyword == 'not set' then
@@ -422,14 +411,10 @@ function M.genIsKeyword(bufnr)
     end
 end
 
---- TODO upstream bug
---- local scrollOff = vim.wo[winid].scrolloff
---- return a big number like '1.4014575443238e+14' if window option is absent
---- Use getwinvar to workaround
 ---@param winid number
 ---@return number
 function M.scrolloff(winid)
-    return fn.getwinvar(winid, '&scrolloff')
+    return api.nvim_get_option_value('scrolloff', {win = winid})
 end
 
 --- 1. use uv read file will cause much cpu usage and memory usage
@@ -439,13 +424,19 @@ end
 ---@param to number
 function M.transferBuf(from, to)
     local function transferFile(rb, wb)
-        local ePath = fn.fnameescape(api.nvim_buf_get_name(rb))
+        local path = api.nvim_buf_get_name(rb)
         local ok, msg = pcall(api.nvim_buf_call, wb, function()
-            cmd(([[
-                noa call deletebufline(%d, 1, '$')
-                noa sil 0read %s
-                noa call deletebufline(%d, '$')
-            ]]):format(wb, ePath, wb))
+            -- Preserve the original noautocmd scope for all three mutations.
+            -- Direct buffer setters have no noautocmd option.
+            vim.cmd.call({('deletebufline(%d, 1, "$")'):format(wb), mods = {noautocmd = true}})
+            api.nvim_cmd({
+                cmd = 'read',
+                args = {path},
+                range = {0},
+                magic = {file = false, bar = false},
+                mods = {noautocmd = true, silent = true}
+            }, {})
+            vim.cmd.call({('deletebufline(%d, "$")'):format(wb), mods = {noautocmd = true}})
         end)
         return ok, msg
     end
@@ -465,12 +456,11 @@ function M.transferBuf(from, to)
         local ok, msg = transferFile(from, to)
         if not ok then
             if msg:match([[:E484: Can't open file]]) then
-                cmd(('noa call bufload(%d)'):format(from))
+                cmd.call({('bufload(%d)'):format(from), mods = {noautocmd = true}})
                 local lines = api.nvim_buf_get_lines(from, 0, -1, false)
-                cmd(('noa bun %d'):format(from))
+                cmd.bunload({from, mods = {noautocmd = true}})
                 api.nvim_buf_set_lines(to, 0, -1, false, lines)
             end
-
         end
     end
     vim.bo[to].modified = false
@@ -483,30 +473,26 @@ end
 ---@return string
 function M.expandTab(str, ts, start)
     start = start or 1
-    local new = str:sub(1, start - 1)
+    local i = str:find('\t', start, true)
+    if not i then
+        return str:sub(1, start - 1) .. str:sub(start)
+    end
+    local parts = {str:sub(1, start - 1)}
     local pad = ' '
     local ti = start - 1
-    local i = start
-    while true do
-        i = str:find('\t', i, true)
-        if not i then
-            if ti == 0 then
-                new = str
-            else
-                new = new .. str:sub(ti + 1)
-            end
-            break
-        end
+    while i do
         if ti + 1 == i then
-            new = new .. pad:rep(ts)
+            parts[#parts + 1] = pad:rep(ts)
         else
             local append = str:sub(ti + 1, i - 1)
-            new = new .. append .. pad:rep(ts - api.nvim_strwidth(append) % ts)
+            parts[#parts + 1] = append
+            parts[#parts + 1] = pad:rep(ts - api.nvim_strwidth(append) % ts)
         end
         ti = i
-        i = i + 1
+        i = str:find('\t', i + 1, true)
     end
-    return new
+    parts[#parts + 1] = str:sub(ti + 1)
+    return table.concat(parts)
 end
 
 function M.warn(msg)

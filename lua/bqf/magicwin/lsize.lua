@@ -2,180 +2,89 @@ local api = vim.api
 local fn = vim.fn
 local utils = require('bqf.utils')
 
-local LSize
-
----
----@class BqfLBase
+---@class BqfLSize
 ---@field winid number
 ---@field foldenable boolean
 ---@field foldClosePairs table<number, number[]>
----@field sizes table<number, number>
-local LBase = {}
+---@field private heights table<number, vim.api.keyset.win_text_height_ret>
+local LSize = {}
+LSize.__index = LSize
 
----
 ---@param winid number
----@return BqfLBase
-function LBase:new(winid)
-    local o = {}
-    setmetatable(o, self)
-    self.__index = self
+---@return BqfLSize
+function LSize:new(winid)
+    local o = setmetatable({}, self)
     o.winid = winid
-    o.foldenable = vim.wo.foldenable
+    o.foldenable = vim.wo[winid].foldenable
     o.foldClosePairs = {}
-    return o
-end
-
----
----@param lnum number
----@return number
-function LBase:size(lnum)
-    return self.sizes[lnum]
-end
-
----
----@param lnum number
----@return number
-function LBase:foldclosed(lnum)
-    if not self.foldenable then
-        return -1
-    end
-    local fpair = self.foldClosePairs[lnum] or {}
-    local s = fpair[1]
-    if not s then
-        s = fn.foldclosed(lnum)
-        if s == -1 then
-            fpair = {-1, -1}
-        else
-            fpair = {s, nil}
-        end
-    end
-    self.foldClosePairs[lnum] = fpair
-    return s
-end
-
----
----@param lnum number
----@return number
-function LBase:foldclosedEnd(lnum)
-    if not self.foldenable then
-        return -1
-    end
-    local fpair = self.foldClosePairs[lnum] or {}
-    local e = fpair[2]
-    if not e then
-        e = fn.foldclosedend(lnum)
-        if e == -1 then
-            fpair = {-1, -1}
-        else
-            fpair = {nil, e}
-        end
-    end
-    self.foldClosePairs[lnum] = fpair
-    return e
-end
-
----
----@class BqfLFFI : BqfLBase
----@field private _wffi BqfWffi
-local LFFI = setmetatable({}, {__index = LBase})
-
----
----@param winid number
----@return BqfLFFI
-function LFFI:new(winid)
-    local super = LBase:new(winid)
-    local o = setmetatable(super, self)
-    o.sizes = setmetatable({}, {
-        __index = function(t, i)
-            local v = self._wffi.plinesWin(winid, i)
-            rawset(t, i, v)
-            return v
+    o.heights = setmetatable({}, {
+        __index = function(t, lnum)
+            local height = api.nvim_win_text_height(winid, {start_row = lnum - 1, end_row = lnum - 1})
+            rawset(t, lnum, height)
+            return height
         end
     })
-    self.__index = self
     return o
 end
 
----
----@param lnum number
----@param winheight number
----@return number
-function LFFI:nofillSize(lnum, winheight)
-    winheight = winheight or true
-    return self._wffi.plinesWinNofill(self.winid, lnum, winheight)
-end
-
----
 ---@param lnum number
 ---@return number
-function LFFI:fillSize(lnum)
-    return self:size(lnum) - self:nofillSize(lnum, true)
+function LSize:size(lnum)
+    return self:nofillSize(lnum) + self:fillSize(lnum)
 end
 
----
 ---@param lnum number
----@param col number
+---@param winheight? boolean Limit text height to the current window height (default true).
 ---@return number
-function LFFI:posSize(lnum, col)
-    return self._wffi.plinesWinCol(self.winid, lnum, col)
+function LSize:nofillSize(lnum, winheight)
+    local height = self.heights[lnum]
+    local text = height.all - height.fill
+    -- Cache uncapped heights: magic-window temporarily resizes windows while measuring.
+    return winheight == false and text or math.min(text, api.nvim_win_get_height(self.winid))
 end
 
----
----@class BqfLNonFFI : BqfLBase
----@field perLineWidth number
-local LNonFFI = setmetatable({}, {__index = LBase})
-
----
----@param winid number
----@return BqfLNonFFI
-function LNonFFI:new(winid)
-    local wrap = vim.wo[winid].wrap
-    local super = LBase:new(winid)
-    local o = setmetatable(super, self)
-    local perLineWidth = api.nvim_win_get_width(winid) - utils.textoff(winid)
-    super.perLineWidth = perLineWidth
-    o.sizes = setmetatable({}, {
-        __index = function(t, i)
-            local v
-            if wrap then
-                v = math.ceil(math.max(fn.virtcol({i, '$'}) - 1, 1) / perLineWidth)
-            else
-                v = 1
-            end
-            rawset(t, i, v)
-            return v
-        end
-    })
-    self.__index = self
-    return o
-end
-
-LNonFFI.nofillSize = LNonFFI.size
-
----
----@param _ any
----@return number
-function LNonFFI.fillSize(_)
-    return 0
-end
-
----
 ---@param lnum number
----@param col number
 ---@return number
-function LNonFFI:posSize(lnum, col)
-    return math.ceil(math.max(fn.virtcol({lnum, col}) - 1, 1) / self.perLineWidth)
+function LSize:fillSize(lnum)
+    return self.heights[lnum].fill
 end
 
-local function init()
-    if jit ~= nil then
-        LFFI._wffi = require('bqf.wffi')
-        LSize = LFFI
-    else
-        LSize = LNonFFI
+---@param lnum number
+---@param col number One-based byte column.
+---@return number
+function LSize:posSize(lnum, col)
+    local vcol = math.max(1, fn.virtcol({lnum, col}, false, self.winid))
+    return api.nvim_win_text_height(self.winid, {
+        start_row = lnum - 1, end_row = lnum - 1, end_vcol = vcol
+    }).all
+end
+
+---@param lnum number
+---@return number[]
+function LSize:foldPair(lnum)
+    if not self.foldenable then
+        return {-1, -1}
     end
+    local pair = self.foldClosePairs[lnum]
+    if not pair then
+        pair = utils.winCall(self.winid, function()
+            return {fn.foldclosed(lnum), fn.foldclosedend(lnum)}
+        end)
+        self.foldClosePairs[lnum] = pair
+    end
+    return pair
 end
 
-init()
+---@param lnum number
+---@return number
+function LSize:foldclosed(lnum)
+    return self:foldPair(lnum)[1]
+end
+
+---@param lnum number
+---@return number
+function LSize:foldclosedEnd(lnum)
+    return self:foldPair(lnum)[2]
+end
 
 return LSize

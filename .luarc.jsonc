@@ -5,11 +5,6 @@
 	"completion.keywordSnippet": "Disable",
 	"completion.postfix": ".",
 	"diagnostics.libraryFiles": "Disable",
-	"diagnostics.disable": [
-		"different-requires",
-		"param-type-mismatch",
-		"assign-type-mismatch"
-	],
 	"diagnostics.globals": [
 		"vim",
 		"jit",
@@ -24,6 +19,7 @@
 	"type.castNumberToInteger": true,
 	"type.weakUnionCheck": true,
 	"workspace.library": [
-		"$VIM/site/pack/packer/start/emmylua-nvim"
+		"$VIMRUNTIME/lua",
+		"types"
 	]
 }

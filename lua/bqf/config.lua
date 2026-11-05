@@ -1,10 +1,12 @@
+local validate = require('bqf.compat').validate
 ---@class BqfConfig
----@field auto_enable boolean
----@field magic_window boolean
----@field auto_resize_height boolean
----@field preview BqfConfigPreview
----@field func_map table<string, string>
----@field filter BqfConfigFilter
+---@field auto_enable? boolean
+---@field magic_window? boolean
+---@field auto_resize_height? boolean
+---@field previous_winid_ft_skip? string[]
+---@field preview? BqfConfigPreview
+---@field func_map? table<string, string>
+---@field filter? BqfConfigFilter
 local def = {
     auto_enable = true,
     magic_window = true,
@@ -67,24 +69,24 @@ local def = {
     }
 }
 ---@class BqfConfigPreview
----@field auto_preview boolean
----@field border string|string[]
----@field show_title boolean
----@field show_scroll_bar boolean
----@field delay_syntax number
----@field win_height number
----@field win_vheight number
----@field winblend number
----@field wrap boolean
----@field buf_label boolean
----@field should_preview_cb fun(bufnr: number, qwinid: number): boolean
+---@field auto_preview? boolean
+---@field border? string|string[]
+---@field show_title? boolean
+---@field show_scroll_bar? boolean
+---@field delay_syntax? number
+---@field win_height? number
+---@field win_vheight? number
+---@field winblend? number
+---@field wrap? boolean
+---@field buf_label? boolean
+---@field should_preview_cb? fun(bufnr: number, qwinid: number): boolean
 
 ---@class BqfConfigFilter
----@field fzf BqfConfigFilterFzf
+---@field fzf? BqfConfigFilterFzf
 
 ---@class BqfConfigFilterFzf
----@field action_for table<string, string>
----@field extra_opts string[]
+---@field action_for? table<string, string>
+---@field extra_opts? string[]
 
 
 ---@type BqfConfig
@@ -93,14 +95,12 @@ local Config = {}
 local function init()
     local bqf = require('bqf')
     Config = vim.tbl_deep_extend('keep', bqf._config or {}, def)
-    vim.validate({
-        auto_enable = {Config.auto_enable, 'boolean'},
-        magic_window = {Config.magic_window, 'boolean'},
-        auto_resize_height = {Config.auto_resize_height, 'boolean'},
-        preview = {Config.preview, 'table'},
-        func_map = {Config.func_map, 'table'},
-        filter = {Config.filter, 'table'}
-    })
+    validate('auto_enable', Config.auto_enable, 'boolean')
+    validate('magic_window', Config.magic_window, 'boolean')
+    validate('auto_resize_height', Config.auto_resize_height, 'boolean')
+    validate('preview', Config.preview, 'table')
+    validate('func_map', Config.func_map, 'table')
+    validate('filter', Config.filter, 'table')
     bqf._config = nil
 end
 
