@@ -22,7 +22,6 @@ local utils = require('bqf.utils')
 ---@field showTitle boolean
 ---@field showScrollBar boolean
 ---@field topline number
----@field hasTitle boolean
 ---@field border string|'none'|'single'|'double'|'rounded'|'solid'|'shadow'|'bold'|string[]
 ---@field rawBorder string[]
 local FloatWin = {wpos = require('bqf.wpos')}
@@ -130,6 +129,7 @@ function FloatWin:build(hHeight, vHeight)
         col = col,
         row = row,
         noautocmd = true,
+        style = 'minimal',
         zindex = 52
     }
 end
@@ -187,10 +187,10 @@ function FloatWin:generateTitle(srcBufnr, idx, size)
     local modified = vim.bo[srcBufnr].modified and '[+] ' or ''
     local name = fn.bufname(srcBufnr):gsub('^' .. vim.env.HOME, '~')
     local width = self.width
-    local limit = width - fn.strwidth(bufStr) - fn.strwidth(posStr)
-    if limit - fn.strwidth(name) < 15 then
+    local limit = width - api.nvim_strwidth(bufStr) - api.nvim_strwidth(posStr)
+    if limit - api.nvim_strwidth(name) < 15 then
         name = fn.pathshorten(name)
-        if limit - fn.strwidth(name) < 15 then
+        if limit - api.nvim_strwidth(name) < 15 then
             name = ''
         end
     end
@@ -207,7 +207,7 @@ function FloatWin:display(qwinid, pwinid, focusable, full, postHandle, titleOpts
     end
 
     local title
-    if self.hasTitle and titleOpts then
+    if titleOpts then
         title = self:generateTitle(titleOpts.bufnr, titleOpts.idx, titleOpts.size)
         wopts.title = {{self.border[2], 'BqfPreviewBorder'}, {title, 'BqfPreviewTitle'}}
     end
@@ -217,22 +217,23 @@ function FloatWin:display(qwinid, pwinid, focusable, full, postHandle, titleOpts
         api.nvim_win_set_config(self.winid, wopts)
     else
         self:open(wopts)
-        local wo = vim.wo[self.winid]
-        wo.wrap = self.wrap
-        wo.spell, wo.list = false, false
-        wo.nu, wo.rnu = true, false
-        wo.fen, wo.fdm, wo.fdc = false, 'manual', '0'
-        wo.cursorline = true
-        wo.signcolumn, wo.colorcolumn = 'no', ''
-        wo.winhl = 'Normal:BqfPreviewFloat,CursorLine:BqfPreviewCursorLine,' ..
-            'FloatBorder:BqfPreviewBorder' .. (utils.has08() and ',FloatTitle:BqfPreviewTitle' or '')
-
-        wo.winblend = self.winblend
     end
     self.winConfig = wopts
     if type(postHandle) == 'function' then
         postHandle()
     end
+    -- Minimal style is reapplied on reconfiguration and buffer switches.
+    -- Restore preview options after both, including floatBufReset().
+    local wo = vim.wo[self.winid][0]
+    wo.wrap = self.wrap
+    wo.spell, wo.list = false, false
+    wo.nu, wo.rnu = true, false
+    wo.fen, wo.fdm, wo.fdc = false, 'manual', '0'
+    wo.cursorline = true
+    wo.signcolumn, wo.colorcolumn = 'no', ''
+    wo.winhl = 'Normal:BqfPreviewFloat,CursorLine:BqfPreviewCursorLine,' ..
+        'FloatBorder:BqfPreviewBorder,FloatTitle:BqfPreviewTitle,EndOfBuffer:'
+    wo.winblend = self.winblend
     return self.winid
 end
 
@@ -259,7 +260,6 @@ function FloatWin:initialize(ns, border, wrap, winHeight, winVHeight, winblend)
     self.winblend = vim.o.termguicolors and winblend or 0
     self.defaultHeight = winHeight
     self.defaultVHeight = winVHeight
-    self.hasTitle = utils.has09()
 end
 
 return FloatWin

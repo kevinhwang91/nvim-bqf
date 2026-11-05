@@ -1,10 +1,8 @@
 local api = vim.api
 local fn = vim.fn
-local cmd = vim.cmd
-
-local sprior
-local sgroup
-local sname
+local group = 'BqfSignGroup'
+local name = 'BqfSign'
+local namespace = api.nvim_create_namespace(group)
 
 ---@class QfWinSign
 ---@field items table<number, number>
@@ -26,39 +24,14 @@ end
 function Sign:place(lnum, bufnr)
     bufnr = bufnr or api.nvim_get_current_buf()
     if type(lnum) == 'table' then
-        local lnumOffsetIndex = 1
-        local function place(p_list)
-            local ids = fn.sign_placelist(p_list)
-            for i = 1, #ids do
-                self.items[lnum[lnumOffsetIndex]] = ids[i]
-                lnumOffsetIndex = lnumOffsetIndex + 1
-            end
-        end
-
-        local count, cycle = 0, 100
-        local placeList = {}
         for _, l in ipairs(lnum) do
-            table.insert(placeList, {
-                id = 0,
-                group = sgroup,
-                name = sname,
-                buffer = bufnr,
-                lnum = l,
-                priority = sprior
-            })
-            count = count + 1
-            if count % cycle == 0 then
-                place(placeList)
-                count = 0
-                placeList = {}
-            end
-        end
-        if count > 0 then
-            place(placeList)
+            self:place(l, bufnr)
         end
     else
-        local id = fn.sign_place(0, sgroup, sname, bufnr, {lnum = lnum, priority = sprior})
-        self.items[lnum] = id
+        -- Named signs are native extmarks whose decorations follow sign_define(),
+        -- including redefinitions of signs that are already placed.
+        self.items[lnum] = fn.sign_place(self.items[lnum] or 0, group, name, bufnr,
+            {lnum = lnum, priority = 20})
     end
 end
 
@@ -68,28 +41,13 @@ end
 function Sign:unplace(lnum, bufnr)
     bufnr = bufnr or api.nvim_get_current_buf()
     if type(lnum) == 'table' then
-        local count, cycle = 0, 100
-        local unplaceList = {}
         for _, l in ipairs(lnum) do
-            local id = self.items[l]
-            if id then
-                table.insert(unplaceList, {id = id, group = sgroup, buffer = bufnr})
-                self.items[l] = nil
-                count = count + 1
-                if count % cycle == 0 then
-                    fn.sign_unplacelist(unplaceList)
-                    count = 0
-                    unplaceList = {}
-                end
-            end
-        end
-        if count > 0 then
-            fn.sign_unplacelist(unplaceList)
+            self:unplace(l, bufnr)
         end
     else
         local id = self.items[lnum]
         if id then
-            fn.sign_unplace(sgroup, {buffer = bufnr, id = id})
+            api.nvim_buf_del_extmark(bufnr, namespace, id)
             self.items[lnum] = nil
         end
     end
@@ -128,13 +86,11 @@ end
 ---@param bufnr? number
 function Sign:reset(bufnr)
     bufnr = bufnr or api.nvim_get_current_buf()
-    local placeLnumList = {}
     local signs = self.items
     self:clear(bufnr)
     for lnum in pairs(signs) do
-        table.insert(placeLnumList, lnum)
+        self:place(lnum, bufnr)
     end
-    self:place(placeLnumList, bufnr)
 end
 
 ---
@@ -142,19 +98,12 @@ end
 function Sign:clear(bufnr)
     self.items = {}
     bufnr = bufnr or api.nvim_get_current_buf()
-    fn.sign_unplace(sgroup, {buffer = bufnr})
+    api.nvim_buf_clear_namespace(bufnr, namespace, 0, -1)
 end
 
-local function init()
-    sprior = 20
-    sgroup = 'BqfSignGroup'
-    sname = 'BqfSign'
-    cmd('hi default BqfSign ctermfg=14 guifg=Cyan')
-    if vim.tbl_isempty(vim.fn.sign_getdefined('BqfSign')) then
-        fn.sign_define('BqfSign', {text = ' ^', texthl = 'BqfSign'})
-    end
+api.nvim_set_hl(0, 'BqfSign', {default = true, ctermfg = 14, fg = 'Cyan'})
+if #fn.sign_getdefined(name) == 0 then
+    fn.sign_define(name, {text = ' ^', texthl = 'BqfSign'})
 end
-
-init()
 
 return Sign

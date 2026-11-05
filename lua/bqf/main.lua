@@ -1,15 +1,15 @@
 ---@class BqfMain
 local M = {}
 local api = vim.api
-local fn = vim.fn
 local cmd = vim.cmd
+local bufOpts = require('bqf.compat').bufOpts
 
 local qfs = require('bqf.qfwin.session')
 local preview = require('bqf.preview.handler')
 local layout = require('bqf.layout')
 local magicwin = require('bqf.magicwin.handler')
 local keymap = require('bqf.keymap')
-local utils = require('bqf.utils')
+local group = api.nvim_create_augroup('Bqf', {clear = true})
 
 function M.toggle()
     if vim.w.bqf_enabled then
@@ -32,7 +32,7 @@ function M.enable()
     if qlist:changedtick() == 0 and vim.w.bqf_enabled then
         return
     end
-    local wo = utils.has10() and vim.wo[qwinid][0] or vim.wo
+    local wo = vim.wo[qwinid][0]
     wo.nu, wo.rnu = true, false
     wo.wrap = false
     wo.foldenable, wo.foldcolumn = false, '0'
@@ -43,18 +43,24 @@ function M.enable()
     keymap.initialize()
 
     local pwinid = qs:previousWinid()
-    cmd([[
-        aug Bqf
-            au! * <buffer>
-            au WinEnter <buffer> ++nested lua require('bqf.main').enterQf()
-            au WinClosed <buffer> ++nested lua require('bqf.main').closeQf()
-            au WinLeave <buffer> lua require('bqf.main').saveWinView()
-            au BufEnter <buffer> lua require('bqf.main').validBuf()
-        aug END
-    ]])
-    -- TODO
-    -- After WinClosed callback in magic window, WinClosed in main can't be fired.
-    -- WinClosed event in magic window must after in main
+    local qbufnr = api.nvim_win_get_buf(qwinid)
+    api.nvim_clear_autocmds(bufOpts({group = group, buf = qbufnr}))
+    api.nvim_create_autocmd('WinEnter', bufOpts({
+        group = group, buf = qbufnr, nested = true, callback = M.enterQf
+    }))
+    api.nvim_create_autocmd('WinClosed', bufOpts({
+        group = group,
+        buf = qbufnr,
+        nested = true,
+        callback = function(event) M.closeQf(tonumber(event.match)) end
+    }))
+    api.nvim_create_autocmd('WinLeave', bufOpts({
+        group = group, buf = qbufnr, callback = M.saveWinView
+    }))
+    api.nvim_create_autocmd('BufEnter', bufOpts({
+        group = group, buf = qbufnr, callback = M.validBuf
+    }))
+    -- Register main's WinClosed callback before magic-window's nested callback.
     magicwin.attach(qwinid, pwinid, nil, adjustHeightCallback)
     vim.w.bqf_enabled = true
     return true
@@ -66,12 +72,14 @@ function M.disable()
     end
     vim.w.bqf_enabled = false
     local qwinid = api.nvim_get_current_win()
+    local qbufnr = api.nvim_win_get_buf(qwinid)
     preview.close(qwinid)
     keymap.dispose()
-    cmd('au! Bqf')
-    cmd('sil! au! BqfPreview * <buffer>')
-    cmd('sil! au! BqfFilterFzf * <buffer>')
-    cmd('sil! au! BqfMagicWin')
+    api.nvim_clear_autocmds(bufOpts({group = group, buf = qbufnr}))
+    api.nvim_clear_autocmds(bufOpts({group = 'BqfPreview', buf = qbufnr}))
+    -- The optional fzf group may not have been created yet.
+    pcall(api.nvim_clear_autocmds, bufOpts({group = 'BqfFilterFzf', buf = qbufnr}))
+    magicwin.detach(qbufnr)
     qfs:dispose()
     return true
 end
@@ -80,21 +88,20 @@ local function close(winid)
     local ok, msg = pcall(api.nvim_win_close, winid, false)
     if not ok then
         -- Vim:E444: Cannot close last window
-        ---@diagnostic disable-next-line: need-check-nil
-        if msg:match('^Vim:E444') then
+        if type(msg) == 'string' and msg:match('^Vim:E444') then
             local function closeLastWin()
-                cmd('new')
+                cmd.new()
                 api.nvim_win_close(winid, true)
             end
 
             -- after nvim 0.7+ Vim:E242 Can't split a window while closing another
             if not pcall(closeLastWin) then
                 -- less redraw
-                cmd('noa enew')
+                cmd.enew({mods = {noautocmd = true}})
                 local bufnr = api.nvim_get_current_buf()
                 vim.schedule(function()
                     closeLastWin()
-                    cmd('noa bw ' .. bufnr)
+                    cmd.bwipeout({bufnr, mods = {noautocmd = true}})
                 end)
             end
         end
@@ -128,22 +135,11 @@ function M.enterQf()
     end
 end
 
-function M.closeQf()
-    local winid = tonumber(fn.expand('<afile>'))
+function M.closeQf(winid)
     if winid and api.nvim_win_is_valid(winid) then
         qfs:dispose()
         preview.close(winid)
     end
 end
-
-local function init()
-    cmd([[
-        aug Bqf
-            au!
-        aug END
-    ]])
-end
-
-init()
 
 return M

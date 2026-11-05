@@ -3,32 +3,8 @@ local fn = vim.fn
 
 local utils = require('bqf.utils')
 
----@class BqfQfItem
----@field bufnr number
----@field module string
----@field lnum number
----@field end_lnum number
----@field col number
----@field end_col number
----@field vcol number
----@field nr number
----@field pattern string
----@field text string
----@field type string
----@field valid number
-
----@class BqfQfDict
----@field changedtick? number
----@field context? table
----@field id? number
----@field idx? number
----@field items? BqfQfItem[]
----@field nr? number
----@field size? number
----@field title? string
----@field winid? number
----@field filewinid? number
----@field quickfixtextfunc? string
+---@alias BqfQfItem vim.fn.getqflist.ret.item
+---@alias BqfQfDict vim.fn.getqflist.ret
 
 ---@class BqfQfList
 ---@field private itemsCache BqfQfItemCache
@@ -37,7 +13,7 @@ local utils = require('bqf.utils')
 ---@field filewinid number
 ---@field type string
 ---@field getqflist fun(what?: table): BqfQfDict
----@field setqflist fun(list:BqfQfItem, action?: string, what?: table): number
+---@field setqflist fun(list:BqfQfItem[], action?: string, what?: table): number
 ---@field winView? table
 ---@field private _changedtick number
 ---@field private _sign QfWinSign
@@ -71,24 +47,19 @@ end
 local function getQfList(filewinid)
     return function(what)
         local list = filewinid > 0 and fn.getloclist(filewinid, what) or fn.getqflist(what)
-        -- TODO
-        -- upstream issue vimscript -> lua, function can't be transformed directly
-        -- quickfixtextfunc may be a Funcref value.
-        -- get the name of function in vimscript instead of function reference
+        -- Keep the native callable, including partial arguments and dictionary
+        -- identity, alive for as long as the returned Lua callback is retained.
         local qftf = list.quickfixtextfunc
         if type(qftf) == 'userdata' and qftf == vim.NIL then
-            local qftfCmd
-            if filewinid > 0 then
-                qftfCmd = [[echo getloclist(0, {'quickfixtextfunc': 0}).quickfixtextfunc]]
-            else
-                qftfCmd = [[echo getqflist({'quickfixtextfunc': 0}).quickfixtextfunc]]
+            local id = fn['bqf#qftf#capture'](filewinid,
+                {quickfixtextfunc = 0, id = what.id or list.id or 0, nr = what.nr})
+            local reference = newproxy(true)
+            local mt = getmetatable(reference)
+            mt.__call = function(_, ...)
+                return fn['bqf#qftf#call'](id, {...})
             end
-            local funcName = api.nvim_exec(qftfCmd, true)
-            local lambdaName = funcName:match('<lambda>%d+')
-            if lambdaName then
-                funcName = lambdaName
-            end
-            list.quickfixtextfunc = fn[funcName]
+            mt.__gc = vim.schedule_wrap(function() fn['bqf#qftf#release'](id) end)
+            list.quickfixtextfunc = function(...) return reference(...) end
         end
         return list
     end
@@ -139,9 +110,8 @@ function QfList:getQfList(what)
 end
 
 function QfList:itemsCached()
-    local cId = self.itemsCache.id
-    local changedtick = self:changedtick()
-    return changedtick == self._changedtick and cId == self.id
+    self:changedtick()
+    return self.itemsCache.id == self.id
 end
 
 ---
@@ -152,6 +122,7 @@ function QfList:changedtick()
         self._context = nil
         self._sign = nil
         self.itemsCache = {id = 0, items = {}}
+        self._changedtick = changedtick
     end
     return changedtick
 end
@@ -160,10 +131,9 @@ end
 ---@return table
 function QfList:context()
     local ctx
-    local changedtick = self:changedtick()
+    self:changedtick()
     if not self._context then
         local qdict = self.getqflist({id = self.id, context = 0})
-        self._changedtick = changedtick
         local c = qdict.context
         self._context = type(c) == 'table' and c or {}
     end
@@ -175,9 +145,8 @@ end
 ---@return QfWinSign
 function QfList:sign()
     local sg
-    local changedtick = self:changedtick()
+    self:changedtick()
     if not self._sign then
-        self._changedtick = changedtick
         self._sign = require('bqf.qfwin.sign'):new()
     end
     sg = self._sign
@@ -187,30 +156,25 @@ end
 ---
 ---@return BqfQfItem[]
 function QfList:items()
-    local items
+    self:changedtick()
     local c = self.itemsCache
-    local cId, cItems = c.id, c.items
-    local changedtick = self:changedtick()
-    if changedtick == self._changedtick and cId == self.id then
-        items = cItems
-    end
-    if not items then
+    if c.id ~= self.id then
         local qdict = self.getqflist({id = self.id, items = 0})
-        items = qdict.items
-        self.itemsCache = {id = self.id, items = items}
+        c = {id = self.id, items = qdict.items}
+        self.itemsCache = c
     end
-    return items
+    return c.items
 end
 
 ---
 ---@param idx number
 ---@return BqfQfItem
 function QfList:item(idx)
-    local changedtick = self:changedtick()
+    self:changedtick()
 
     local e
     local c = self.itemsCache
-    if changedtick == self._changedtick and c.id == self.id then
+    if c.id == self.id then
         e = c.items[idx]
     else
         ---@type BqfQfItem[]
@@ -223,9 +187,10 @@ function QfList:item(idx)
 end
 
 function QfList:changeIdx(idx)
-    local oldIdx = self:getQfList({idx = idx})
-    if idx ~= oldIdx then
-        self:setQfList({idx = idx})
+    -- Observe external edits before acknowledging our own index-only update.
+    self:changedtick()
+    local oldIdx = self:getQfList({id = self.id, idx = 0}).idx
+    if idx ~= oldIdx and self:setQfList({id = self.id, idx = idx}) then
         self._changedtick = self.getqflist({id = self.id, changedtick = 0}).changedtick
     end
 end
@@ -252,7 +217,7 @@ end
 
 ---
 ---@param qwinid? number
----@param id? number
+---@param id? [number, number]
 ---@return BqfQfList?
 function QfList:get(qwinid, id)
     local qid, filewinid
@@ -261,8 +226,7 @@ function QfList:get(qwinid, id)
         local what = {id = 0, filewinid = 0}
         local winfo = utils.getWinInfo(qwinid)
         if winfo.quickfix == 1 then
-            ---@type BqfQfDict
-            local qdict = winfo.loclist == 1 and fn.getloclist(0, what) or fn.getqflist(what)
+            local qdict = winfo.loclist == 1 and fn.getloclist(qwinid, what) or fn.getqflist(what)
             qid, filewinid = qdict.id, qdict.filewinid
         else
             return nil

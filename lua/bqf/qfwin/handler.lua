@@ -1,3 +1,4 @@
+local compat = require('bqf.compat')
 ---@class BqfQfWinHandler
 local M = {}
 local api = vim.api
@@ -40,9 +41,9 @@ function M.signToggle(rel, lnum, bufnr)
     local qs = qfs:get(qwinid)
     local qlist = qs:list()
     local sign = qlist:sign()
-    sign:toggle(lnums, bufnr)
+    sign:toggle(lnum or lnums, bufnr)
     if rel ~= 0 then
-        cmd(('norm! %d%s'):format(count, rel > 0 and 'j' or 'k'))
+        cmd.normal({('%d%s'):format(count, rel > 0 and 'j' or 'k'), bang = true})
     end
 end
 
@@ -71,16 +72,12 @@ end
 ---@param bufnr? number
 function M.signVMToggle(bufnr)
     local mode = api.nvim_get_mode().mode
-    vim.validate({
-        mode = {
-            mode, function(m)
-                -- ^V = 0x16
-                return m:lower() == 'v' or m == ('%c'):format(0x16)
-            end, 'visual mode'
-        }
-    })
+    compat.validate('mode', mode, function(m)
+        -- ^V = 0x16
+        return m:lower() == 'v' or m == ('%c'):format(0x16)
+    end, 'visual mode')
     -- ^[ = 0x1b
-    cmd(('norm! %c'):format(0x1b))
+    cmd.normal({string.char(0x1b), bang = true})
     bufnr = bufnr or api.nvim_get_current_buf()
     local startLnum = api.nvim_buf_get_mark(bufnr, '<')[1]
     local endLnum = api.nvim_buf_get_mark(bufnr, '>')[1]
@@ -132,8 +129,8 @@ function M.navHistory(next)
     local count = vim.v.count1
     local histNum = (curNr - 1 + (next and count or lastNr - count)) % lastNr + 1
 
-    cmd(([[sil exe '%d%shi']]):format(histNum, prefix))
-    cmd([[norm! m']])
+    cmd[prefix .. 'history']({count = histNum, mods = {silent = true}})
+    cmd.normal({[[m']], bang = true})
     M.restoreWinView()
 
     local qinfo = qlist:getQfList({nr = 0, size = 0, title = 0})
@@ -177,13 +174,13 @@ local function doEdit(qwinid, idx, close, action)
     local qlist = qs:list()
     local size = qlist:getQfList({size = 0}).size
     if size <= 0 then
-        api.nvim_err_writeln('E42: No Errors')
+        compat.echoError('E42: No Errors')
         return false
     end
     if not utils.isWinValid(pwinid) then
         vim.notify('file window is invalid', vim.log.levels.WARN)
-        cmd([[exe "norm! \<CR>"]])
-        api.nvim_win_set_height(qwinid, math.min(10, size))
+        cmd.normal({string.char(0x0d), bang = true})
+        api.nvim_win_set_config(qwinid, {height = math.min(10, size)})
         return false
     end
 
@@ -192,7 +189,7 @@ local function doEdit(qwinid, idx, close, action)
     local entry = qlist:item(idx)
     local bufnr, lnum, col = entry.bufnr, entry.lnum, entry.col
     if bufnr == 0 then
-        api.nvim_err_writeln('Buffer not found')
+        compat.echoError('Buffer not found')
         return
     end
 
@@ -215,7 +212,7 @@ local function doEdit(qwinid, idx, close, action)
     pcall(api.nvim_win_set_cursor, 0, {lnum, math.max(0, col - 1)})
 
     if vim.wo.foldenable and vim.o.fdo:match('quickfix') then
-        cmd('norm! zv')
+        cmd.normal({'zv', bang = true})
     end
     utils.zz()
 
@@ -227,23 +224,35 @@ end
 
 ---
 ---@param close boolean
----@param jumpCmd boolean
----@param qwinid number
----@param idx number
+---@param jumpCmd? string
+---@param qwinid? number
+---@param idx? number
 function M.open(close, jumpCmd, qwinid, idx)
     doEdit(qwinid, idx, close, function(bufnr)
-        if jumpCmd then
-            local fname = fn.fnameescape(api.nvim_buf_get_name(bufnr))
+        if jumpCmd == 'tabedit' then
+            compat.openTab(bufnr)
+        elseif jumpCmd then
+            local fname = api.nvim_buf_get_name(bufnr)
             if jumpCmd == 'drop' then
-                local bufInfo = fn.getbufinfo(bufnr)
-                if fname == '' or #bufInfo == 1 and #bufInfo[1].windows == 0 then
-                    pcall(cmd, 'buffer ' .. bufnr)
+                if fname == '' or #fn.win_findbuf(bufnr) == 0 then
+                    pcall(api.nvim_set_current_buf, bufnr)
                     return
                 end
             end
-            cmd(('%s %s'):format(jumpCmd, fname))
+            local command = api.nvim_parse_cmd(jumpCmd, {})
+            -- :drop reparses an argument list, even through nvim_cmd(). Keep a
+            -- path containing spaces as one filename at that additional layer.
+            if command.cmd == 'drop' then
+                fname = fn.fnameescape(fname)
+            end
+            command.args = command.args or {}
+            if fname ~= '' then
+                table.insert(command.args, fname)
+            end
+            command.magic = {file = false, bar = false}
+            api.nvim_cmd(command, {})
         else
-            pcall(cmd, 'buffer ' .. bufnr)
+            pcall(api.nvim_set_current_buf, bufnr)
         end
     end)
 end
@@ -251,16 +260,15 @@ end
 ---
 ---@param stay boolean
 ---@param qwinid? number
----@param idx number
+---@param idx? number
 function M.tabedit(stay, qwinid, idx)
     local lastTabPage = api.nvim_get_current_tabpage()
     qwinid = qwinid or api.nvim_get_current_win()
     local unnameBuf = true
     if doEdit(qwinid, idx, false, function(bufnr)
-        unnameBuf = false
-        local fname = fn.fnameescape(api.nvim_buf_get_name(bufnr))
-        cmd(('tabedit %s'):format(fname))
-    end) then
+            unnameBuf = false
+            compat.openTab(bufnr)
+        end) then
         local curTabPage = api.nvim_get_current_tabpage()
         if not unnameBuf then
             api.nvim_set_current_win(qwinid)

@@ -1,0 +1,12 @@
+require('bqf').setup({preview = {delay_syntax = -1}})
+
+T.test('negative delay_syntax disables highlighting even for parsed sources', function()
+    local buf = T.buffer({'local value = 1'}, 'lua')
+    vim.api.nvim_set_current_buf(buf)
+    vim.treesitter.start(buf, 'lua')
+    local qwin = T.list('qf', {{bufnr = buf, lnum = 1, text = 'syntax disabled'}})
+    local ps = T.preview(qwin)
+    vim.wait(100, function() return false end)
+    T.eq(0, #T.captures(ps:floatBufnr(), 0, 0))
+    T.eq('', vim.bo[ps:floatBufnr()].syntax)
+end)

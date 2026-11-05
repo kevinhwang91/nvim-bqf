@@ -71,10 +71,9 @@ function ScrollBar:update()
         vim.wo[self.winid].winhl = 'Normal:BqfPreviewThumb'
     else
         api.nvim_buf_clear_namespace(self.bufnr, self.ns, 0, -1)
-        for i = 1, self.height do
-            if i >= barPos and i < barPos + barSize then
-                extmark.setHighlight(self.bufnr, self.ns, i - 1, 0, i - 1, 1, 'BqfPreviewThumb')
-            end
+        local first, last = math.max(1, barPos), math.min(self.height, barPos + barSize - 1)
+        if first <= last then
+            extmark.setHighlight(self.bufnr, self.ns, first - 1, 0, last - 1, 1, 'BqfPreviewThumb')
         end
     end
 end

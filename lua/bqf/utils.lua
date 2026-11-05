@@ -7,41 +7,6 @@ local cmd = vim.cmd
 local uv = vim.uv
 
 ---@return fun(): boolean
-M.has08 = (function()
-    local has08
-    return function()
-        if has08 == nil then
-            has08 = fn.has('nvim-0.8') == 1
-        end
-        return has08
-    end
-end)()
-
----
----@return fun(): boolean
-M.has09 = (function()
-    local has09
-    return function()
-        if has09 == nil then
-            has09 = fn.has('nvim-0.9') == 1
-        end
-        return has09
-    end
-end)()
-
----
----@return fun(): boolean
-M.has10 = (function()
-    local has10
-    return function()
-        if has10 == nil then
-            has10 = fn.has('nvim-0.10') == 1
-        end
-        return has10
-    end
-end)()
-
----@return fun(): boolean
 M.isWindows = (function()
     local isWin
     return function()

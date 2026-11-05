@@ -74,9 +74,18 @@ function QfSession:new(winid)
     if not obj._list then
         return nil
     end
-    obj._list:sign():reset()
     obj._pwinid = getPwinid(winid, obj._list)
     self.pool[winid] = obj
+    local bufnr = api.nvim_win_get_buf(winid)
+    -- Quickfix applies its pending text/extmark updates after the FileType and
+    -- buffer-enter events return. Restore signs once those updates have finished.
+    vim.schedule(function()
+        if self.pool[winid] == obj and utils.isWinValid(winid)
+            and vim.w[winid].bqf_enabled and api.nvim_win_get_buf(winid) == bufnr
+            and obj._list:getQfList({id = 0}).id == obj._list.id then
+            obj._list:sign():reset(bufnr)
+        end
+    end)
     return obj
 end
 

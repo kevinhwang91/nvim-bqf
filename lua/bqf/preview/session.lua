@@ -1,14 +1,12 @@
 local api = vim.api
-local cmd = vim.cmd
 
----@type BqfPreviewTitle
-local title
 local scrollbar = require('bqf.preview.scrollbar')
 local floatwin = require('bqf.preview.floatwin')
 local extmark = require('bqf.preview.extmark')
 local utils = require('bqf.utils')
 local debounce = require('bqf.lib.debounce')
 local throttle = require('bqf.lib.throttle')
+local ts = require('bqf.preview.treesitter')
 
 ---
 ---@class BqfPreviewSession
@@ -64,12 +62,13 @@ function PreviewSession:floatBufReset()
     local fbufnr = floatwin:getBufnr()
     local tbufnr = scrollbar:getBufnr()
 
-    -- 1. make ml_flags empty
-    -- 2. treesitter can't clean parser cache until to unload buffer
-    -- https://github.com/neovim/neovim/pull/14995
-    cmd(('noa call nvim_win_set_buf(%d, %d)'):format(fwinid, tbufnr))
-    cmd(('noa bun %d'):format(fbufnr))
-    cmd(('noa call nvim_win_set_buf(%d, %d)'):format(fwinid, fbufnr))
+    ts.disableActive(fbufnr)
+    -- Reset file-read state; cached parser objects survive the buffer unload.
+    utils.winCall(fwinid, function()
+        vim.cmd.buffer({tbufnr, mods = {noautocmd = true}})
+        vim.cmd.bunload({fbufnr, mods = {noautocmd = true}})
+        vim.cmd.buffer({fbufnr, mods = {noautocmd = true}})
+    end)
     extmark.clearHighlight(fbufnr, self.ns)
 end
 
@@ -88,10 +87,13 @@ function PreviewSession:floatWinid()
 end
 
 function PreviewSession:close()
-    floatwin:close()
-    if title and self.enableTitle then
-        title:close()
+    ts.stop(self:floatBufnr())
+    vim.on_key(nil, self.ns)
+    self.highlightDebounced:cancel()
+    if type(self.scrollThrottled) == 'table' then
+        self.scrollThrottled:cancel()
     end
+    floatwin:close()
     scrollbar:close()
 end
 
@@ -101,6 +103,17 @@ function PreviewSession:validate()
         res = res and scrollbar:validate()
     end
     return res
+end
+
+function PreviewSession:restoreWinSize()
+    if not self:validate() then
+        return
+    end
+    local config = floatwin.getConfig()
+    api.nvim_win_set_config(floatwin.winid, {width = config.width, height = config.height})
+    if self.enableScrollBar then
+        scrollbar:display()
+    end
 end
 
 function PreviewSession:scroll(loaded)
@@ -176,16 +189,12 @@ function PreviewSession:display(pwinid, pbufnr, idx, size, handler)
     local hasShowedScrollBar = floatwin.showScrollBar
     local res = floatwin:display(self.winid, pwinid, self.focusable, self.full, handler, titleOpts)
     if res then
-        if self.enableTitle and self:missingTitle() then
-            local text = floatwin:generateTitle(pbufnr, idx, size)
-            title:display(text)
-        end
         if self.enableScrollBar then
             scrollbar:display()
             -- TODO
             -- upstream bug, can't render terminal correctly if create preview component
             -- like scrollbar, clear screen manually.
-            if hasShowedScrollBar == false and floatwin.showScrollBar == true and utils.has10() and
+            if hasShowedScrollBar == false and floatwin.showScrollBar == true and
                 api.nvim_get_mode().mode == 't' then
                 -- ^L = 0x0c
                 api.nvim_feedkeys(('%c'):format(0x0c), 'it', false)
@@ -194,19 +203,11 @@ function PreviewSession:display(pwinid, pbufnr, idx, size, handler)
     end
 end
 
-function PreviewSession:missingTitle()
-    return title and not floatwin.getConfig().title
-end
-
 function PreviewSession:initialize(o)
     self.ns = api.nvim_create_namespace('bqf-preview')
     floatwin:initialize(self.ns, o.border, o.wrap, o.winHeight, o.winVHeight, o.winblend)
     self.enableTitle = o.showTitle
     self.enableScrollBar = o.showScrollBar
-    if self.enableScrollBar then
-        title = require('bqf.preview.title')
-        title:initialize()
-    end
     scrollbar:initialize()
     self.scrollThrottled = self.enableScrollBar and throttle(function()
         if self:validate() then

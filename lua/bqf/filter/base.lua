@@ -9,7 +9,7 @@ local qfs = require('bqf.qfwin.session')
 ---@param qwinid number
 ---@param items BqfQfItem[]
 function M.filterList(qwinid, items)
-    if not items or #items ==0 then
+    if not items or #items == 0 then
         return
     end
 
@@ -37,7 +37,7 @@ function M.run(reverse)
     local qs = qfs:get(qwinid)
     local qlist = qs:list()
     local signs = qlist:sign():list()
-    if reverse and vim.tbl_isempty(signs) then
+    if vim.tbl_isempty(signs) then
         return
     end
     local items = qlist:items()

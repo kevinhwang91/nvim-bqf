@@ -46,6 +46,21 @@ end
 
 ---Boot bqf when quickfix is initialized
 function M.bootstrap()
+    if vim.fn.has('nvim-0.10.4') == 0 then
+        vim.notify('nvim-bqf requires Neovim 0.10.4 or later.')
+        return
+    end
+
+    vim.api.nvim_buf_create_user_command(0, 'BqfEnable', function()
+        M.enable()
+    end, {})
+    vim.api.nvim_buf_create_user_command(0, 'BqfDisable', function()
+        M.disable()
+    end, {})
+    vim.api.nvim_buf_create_user_command(0, 'BqfToggle', function()
+        M.toggle()
+    end, {})
+
     M.setup()
     if autoEnable then
         M.enable()

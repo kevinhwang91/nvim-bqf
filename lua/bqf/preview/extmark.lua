@@ -19,21 +19,18 @@ end
 ---@param botline number
 function M.mapBufHighlight(srcBufnr, dstBufnr, ns, topline, botline)
     M.clearHighlight(dstBufnr, ns)
-    for _, n in pairs(api.nvim_get_namespaces()) do
-        local extmarks = api.nvim_buf_get_extmarks(srcBufnr, n, {topline - 1, 0}, {botline - 1, -1},
-            {details = true})
-        for _, m in ipairs(extmarks) do
-            local _, row, col, details = unpack(m)
-            local endRow, endCol = details.end_row, details.end_col
-            local hlGroup = details.hl_group
-            local priority = details.priority
-            pcall(api.nvim_buf_set_extmark, dstBufnr, ns, row, col, {
-                end_row = endRow,
-                end_col = endCol,
-                hl_group = hlGroup,
-                priority = priority
-            })
-        end
+    local extmarks = api.nvim_buf_get_extmarks(srcBufnr, -1, {topline - 1, 0}, {botline - 1, -1},
+        {details = true, type = 'highlight', overlap = true})
+    for _, m in ipairs(extmarks) do
+        local _, row, col, details = unpack(m)
+        pcall(api.nvim_buf_set_extmark, dstBufnr, ns, row, col, {
+            end_row = details.end_row,
+            end_col = details.end_col,
+            hl_group = details.hl_group,
+            hl_eol = details.hl_eol,
+            hl_mode = details.hl_mode,
+            priority = details.priority
+        })
     end
 end
 
