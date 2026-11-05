@@ -1,32 +1,22 @@
+local validate = require('bqf.compat').validate
+local bufOpts = require('bqf.compat').bufOpts
 --- Singleton
 ---@class BqfFzfFilter
 local M = {}
 local api = vim.api
 local fn = vim.fn
 local cmd = vim.cmd
-local uv = vim.loop
+local uv = vim.uv
 
 local phandler, qhandler, base, config, qfs
 local utils = require('bqf.utils')
 local log = require('bqf.lib.log')
 
 local actionFor, extraOpts, isWindows
+local defaultOpts
 local ctxActionFor
-local version
 local headless
-
-local function getVersion()
-    local exe = fn['fzf#exec']()
-    local msgTbl = fn.systemlist({exe, '--version'})
-    local shError = vim.v.shell_error
-    local ver
-    if shError == 0 and type(msgTbl) == 'table' and #msgTbl > 0 then
-        ver = msgTbl[1]:match('[0-9.]+')
-    else
-        ver = ''
-    end
-    return ver
-end
+local group
 
 local function filterActions(actions)
     for key, action in pairs(actions) do
@@ -36,29 +26,14 @@ local function filterActions(actions)
     end
 end
 
--- local function compareVersion(a, b)
---     local asecs = vim.split(a, '%.')
---     local bsecs = vim.split(b, '%.')
---     for i = 1, math.max(#asecs, #bsecs) do
---         local n1 = tonumber(asecs[i]) or -1
---         local n2 = tonumber(bsecs[i]) or -1
---         if n1 < n2 then
---             return -1
---         elseif n1 > n2 then
---             return 1
---         end
---     end
---     return 0
--- end
-
 local function exportForHeadless(bufnr, signs, fname)
     local fnameData = fname .. '_data'
     local fnameSign = fname .. '_sign'
     local fdData = assert(io.open(fnameData, 'w'))
     local fdSign = assert(io.open(fnameSign, 'w'))
     for i, line in ipairs(api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
-        fdData:write(('%s\n'):format(line))
-        fdSign:write(('%c'):format(signs[i] and 0 or 32))
+        fdData:write(line, '\n')
+        fdSign:write(signs[i] and '\0' or ' ')
     end
     fdData:close()
     fdSign:close()
@@ -114,6 +89,10 @@ local function sourceList(qwinid, signs, delim)
     for i, line in ipairs(api.nvim_buf_get_lines(bufnr, 0, -1, false)) do
         local signed = signs[i] and signAnsi or ' '
         line = utils.expandTab(line, ts)
+        -- NUL bytes cannot pass through fzf's Vimscript interface.
+        if line:find('\0', 1, true) then
+            line = line:gsub('%z', ' ')
+        end
 
         local lineSect = {}
         local lastHlId = 0
@@ -128,12 +107,6 @@ local function sourceList(qwinid, signs, delim)
             -- TODO the filter is not good enough
             if lastIsKw and isKw and (byte >= 97 and byte <= 122 or byte >= 65 and byte <= 90) then
                 local _ = nil
-            elseif byte == 0 then
-                -- TODO
-                -- E974: Expected a Number or a String, Blob found
-                -- replace \0 with space
-                line = line:sub(1, j - 1) .. ' ' .. line:sub(j + 1)
-                lastIsKw = false
             elseif byte <= 32 then
                 lastIsKw = false
             else
@@ -153,7 +126,7 @@ local function sourceList(qwinid, signs, delim)
                     end
                 end
                 if not concealed then
-                    local hlId = fn.synID(i, j, true)
+                    local hlId = fn.synID(i, j, 1)
                     if j > lastCol and hlId ~= lastHlId then
                         table.insert(lineSect, hlIdToAnsi[lastHlId]:format(line:sub(lastCol, j - 1)))
                         lastCol = j
@@ -176,94 +149,81 @@ local function sourceList(qwinid, signs, delim)
 end
 
 local function sourceCmd(qwinid, signs, delim)
-    local tname = fn.tempname()
-    local fname = fn.fnameescape(tname)
-    local sfname = fn.fnameescape(tname .. '.lua')
-
+    local scriptFile = fn.tempname() .. '.lua'
     local bufnr = api.nvim_win_get_buf(qwinid)
-    local fnameData, fnameSign = exportForHeadless(bufnr, signs, fname)
-    -- keep spawn process away from inheriting $NVIM_LISTEN_ADDRESS to call server_init()
-    -- look like windows can't clear env in cmdline
-    local noListenEnv = isWindows and '' or 'NVIM_LISTEN_ADDRESS='
-    local cmds = {
-        noListenEnv, vim.v.progpath, '-u NONE -n --headless', '-c', ('so %q'):format(sfname)
-    }
-    local script = {'pcall(vim.cmd, [['}
-
-    local fd = assert(io.open(sfname, 'w'))
-
-    table.insert(script, 'set hidden')
-    local fenc = vim.bo[bufnr].fenc
-    local title = fn.getwinvar(qwinid, 'quickfix_title', '')
-    table.insert(script, ('e %s'):format(fnameSign))
-    table.insert(script, ('e ++enc=%s %s'):format(fenc ~= '' and fenc or 'utf8', fnameData))
-    table.insert(script, ('let w:quickfix_title=%q'):format(title))
-
-    local bqfRtp
-    local qfFiles = vim.list_extend(api.nvim_get_runtime_file('syntax/qf.vim', true),
-        api.nvim_get_runtime_file('syntax/qf.lua', true))
-    local rtps, sortedQfFiles = {}, {}
-    for _, rtp in ipairs(api.nvim_list_runtime_paths()) do
-        if not bqfRtp and rtp:find('nvim-bqf', 1, true) then
-            bqfRtp = rtp
-        end
-
-        for _, f in ipairs(qfFiles) do
-            if f:find(rtp, 1, true) then
-                table.insert(rtps, rtp)
-                if not vim.tbl_contains(sortedQfFiles, f) then
-                    table.insert(sortedQfFiles, f)
-                end
-                break
-            end
-        end
-    end
-    assert(bqfRtp, [[Can't find nvim-bqf's runtime path]])
-    table.insert(rtps, bqfRtp)
-
-    table.insert(script, ('set rtp+=%s')
-        :format(table.concat(vim.tbl_map(function(p)
-            return fn.fnameescape(p)
-        end, rtps), ',')))
-
-    for _, path in ipairs(sortedQfFiles) do
-        table.insert(script, ('so %s'):format(fn.fnameescape(path)))
+    local dataFile, signFile = exportForHeadless(bufnr, signs, fn.tempname())
+    local module = api.nvim_get_runtime_file('lua/bqf.lua', false)[1]
+    assert(module, [[Can't find nvim-bqf's runtime path]])
+    local bqfRtp = vim.fs.dirname(vim.fs.dirname(module))
+    -- Native lookup preserves runtime order and both scripts in each directory.
+    local qfFiles = api.nvim_get_runtime_file('syntax/qf.vim syntax/qf.lua', true)
+    local rtps = api.nvim_list_runtime_paths()
+    if not vim.list_contains(rtps, bqfRtp) then
+        table.insert(rtps, bqfRtp)
     end
 
-    local ansiTbl = {[('BqfSign'):upper()] = utils.renderStr('^', 'BqfSign')}
+    local ansi = {BQFSIGN = utils.renderStr('^', 'BqfSign')}
     local conceallevel = vim.wo[qwinid].conceallevel
     if conceallevel > 0 then
-        ansiTbl['CONCEAL'] = utils.renderStr('%s', 'Conceal')
+        ansi.CONCEAL = utils.renderStr('%s', 'Conceal')
     end
-
     for _, name in ipairs(utils.syntaxList(bufnr)) do
-        name = name:upper()
-        ansiTbl[name] = utils.renderStr('%s', name)
+        ansi[name:upper()] = utils.renderStr('%s', name)
     end
-
-    table.insert(script, ('set ts=%d'):format(vim.bo[bufnr].ts))
-    table.insert(script, ('set conceallevel=%d'):format(conceallevel))
-
-    if not log.isEnabled('debug') then
-        table.insert(script, ([[call delete('%s')]]):format(fnameData))
-        table.insert(script, ([[call delete('%s')]]):format(fnameSign))
-        table.insert(script, ([[call delete('%s')]]):format(sfname))
-        table.insert(script, ']])')
-    else
-        table.insert(script, ']])')
-        table.insert(script, [[require('bqf.lib.log').setLevel('debug')]])
+    local options = {
+        scriptFile = scriptFile,
+        dataFile = dataFile,
+        signFile = signFile,
+        runtime = rtps,
+        packpath = vim.o.packpath,
+        syntax = qfFiles,
+        ansi = ansi,
+        tabstop = vim.bo[bufnr].tabstop,
+        conceallevel = conceallevel,
+        title = vim.w[qwinid].quickfix_title or '',
+        padding = utils.textoff(qwinid) - 4,
+        delimiter = delim,
+        debug = log.isEnabled('debug'),
+    }
+    local fd = assert(io.open(scriptFile, 'w'))
+    fd:write('local options = ', vim.inspect(options), '\n', [[
+vim.o.hidden = true
+-- nvim_buf_get_lines() exports UTF-8, independent of the buffer's write encoding.
+vim.o.fileencodings = 'utf-8'
+vim.cmd.edit({options.signFile, magic = {file = false, bar = false}})
+vim.cmd.edit({options.dataFile, magic = {file = false, bar = false}})
+vim.w.quickfix_title = options.title
+-- Syntax scripts can require modules from runtime entries without syntax files.
+vim.opt.runtimepath = options.runtime
+vim.o.packpath = options.packpath
+local log
+if options.debug then
+    log = require('bqf.lib.log')
+    log.setLevel('debug')
+end
+for _, path in ipairs(options.syntax) do
+    -- User syntax may depend on UI or state unavailable in this isolated process.
+    -- Highlighting is optional; its failure must not abort the result stream.
+    local ok, err = pcall(vim.cmd.source, {path, magic = {file = false, bar = false}})
+    if not ok and log then
+        log.debug('Skipping headless quickfix syntax:', path, err)
     end
-
-    table.insert(script, ([[require('bqf.filter.fzf').headlessRun(%s, %d, %q)]]):format(
-        vim.inspect(ansiTbl, {newline = ''}), utils.textoff(qwinid) - 4, delim))
-
-    fd:write(table.concat(script, '\n'))
+end
+vim.bo.tabstop = options.tabstop
+vim.wo.conceallevel = options.conceallevel
+if not options.debug then
+    for _, path in ipairs({options.dataFile, options.signFile, options.scriptFile}) do
+        vim.fn.delete(path)
+    end
+end
+require('bqf.filter.fzf').headlessRun(options.ansi, options.padding, options.delimiter)
+]])
     fd:close()
 
-    local cout = table.concat(cmds, ' ')
-
-    log.debug('cmdOut:', cout)
-    return cout
+    local args = {vim.v.progpath, '-u', 'NONE', '-i', 'NONE', '-n', '--headless', '-l', scriptFile}
+    local command = table.concat(vim.tbl_map(fn.shellescape, args), ' ')
+    log.debug('cmdOut:', command)
+    return command
 end
 
 local function setQfCursor(winid, lnum)
@@ -293,16 +253,14 @@ local function handler(qwinid, lines)
         setQfCursor(qwinid, selectedIndex[1])
     elseif action == 'closeall' then
         -- Look fzf have switched back the previous window (qf)
-        cmd(('noa call nvim_set_current_win(%d)'):format(qwinid))
-        local ok, stl = pcall(api.nvim_win_get_option, qwinid, 'stl')
-        cmd([[
-            setlocal stl=%#Normal#
-            redrawstatus
-        ]])
+        cmd.call({('nvim_set_current_win(%d)'):format(qwinid), mods = {noautocmd = true}})
+        local ok, stl = pcall(api.nvim_get_option_value, 'statusline', {win = qwinid, scope = 'local'})
+        vim.wo[qwinid][0].statusline = '%#Normal#'
+        cmd.redrawstatus()
         if ok then
-            cmd(('setlocal stl=%s'):format(stl))
+            api.nvim_set_option_value('statusline', stl, {win = qwinid, scope = 'local'})
         else
-            cmd('setlocal stl<')
+            cmd.setlocal({'statusline<'})
         end
         api.nvim_win_close(qwinid, true)
     elseif #selectedIndex > 1 then
@@ -316,13 +274,19 @@ local function handler(qwinid, lines)
         local idx = selectedIndex[1]
         qhandler.open(true, action, qwinid, idx)
         if phandler.clicked() then
-            cmd(('keepj norm! %dgg%d|'):format(vim.v.mouse_lnum, vim.v.mouse_col))
+            cmd.normal({
+                ('%dgg%d|'):format(vim.v.mouse_lnum, vim.v.mouse_col),
+                bang = true,
+                mods = {keepjumps = true}
+            })
             utils.zz()
         end
     end
 end
 
 local function watchFile(qwinid, tmpfile)
+    local qs = qfs:get(qwinid)
+    local changedtick = qs:list():changedtick()
     local fd
     if isWindows then
         -- two processes can't write same file meanwhile in Windows :(
@@ -332,11 +296,14 @@ local function watchFile(qwinid, tmpfile)
         fd = assert(uv.fs_open(tmpfile, 'w+', 438))
     end
     local watchEvent = assert(uv.new_fs_event())
+    local released = false
     local function release()
+        if released then
+            return
+        end
+        released = true
         -- watchEvent:stop and :close have the same effect
-        watchEvent:close(function(err)
-            assert(not err, err)
-        end)
+        watchEvent:close()
         uv.fs_close(fd, function(err)
             assert(not err, err)
         end)
@@ -344,17 +311,25 @@ local function watchFile(qwinid, tmpfile)
     end
 
     watchEvent:start(tmpfile, {}, function(err, filename, events)
+        if released then
+            return
+        end
         assert(not err, err)
         local _ = filename
         if events.change then
             uv.fs_read(fd, 4 * 1024, -1, function(err2, data)
-                if not phandler.autoEnabled() then
+                if released or not phandler.autoEnabled() then
                     return
                 end
                 assert(not err2, err2)
                 local idx = isWindows and tonumber(data:match('%d+')) or tonumber(data)
                 if idx and idx > 0 then
                     vim.schedule(function()
+                        if released or not phandler.autoEnabled() or not utils.isWinValid(qwinid)
+                            or not vim.w[qwinid].bqf_enabled or qfs:get(qwinid) ~= qs
+                            or qs:list():changedtick() ~= changedtick then
+                            return
+                        end
                         setQfCursor(qwinid, idx)
                         phandler.open(qwinid, idx)
                     end)
@@ -434,7 +409,7 @@ function M.headlessRun(hlAnsi, paddingNr, delim)
     if headless then
         headless.hlAnsi, headless.paddingNr = hlAnsi, paddingNr
         sourceList(nil, nil, delim)
-        cmd('q!')
+        cmd.quit({bang = true})
     end
 end
 
@@ -449,58 +424,69 @@ function M.preHandle(qwinid, size, bind)
         row = 0,
         col = 0
     })
-    cmd('setlocal stl=')
+    vim.wo[0][0].statusline = ''
 
     -- keep fzf term away from dithering
     if vim.o.termguicolors then
         local winid = api.nvim_get_current_win()
         local winbl = vim.wo[winid].winbl
         -- https://github.com/neovim/neovim/issues/14670
-        cmd('setlocal winbl=100')
+        vim.wo[winid].winblend = 100
         local stl
-        local ok, msg = pcall(api.nvim_win_get_option, qwinid, 'stl')
+        local ok, msg = pcall(api.nvim_get_option_value, 'statusline', {win = qwinid, scope = 'local'})
         if ok then
             stl = msg
         end
         vim.wo[qwinid].stl = '%#Normal#'
         vim.defer_fn(function()
-            pcall(api.nvim_win_set_option, qwinid, 'stl', stl)
-            pcall(api.nvim_win_set_option, winid, 'winbl', winbl)
+            if stl ~= nil then
+                pcall(api.nvim_set_option_value, 'statusline', stl, {win = qwinid, scope = 'local'})
+            end
+            pcall(api.nvim_set_option_value, 'winblend', winbl, {win = winid, scope = 'local'})
         end, size > 1000 and 100 or 50)
     end
 
-    local actionFmt = {
-        ['preview-half-page-up'] = [[<Cmd>lua require('bqf.preview.handler').scroll(-1, %d)<CR>]],
-        ['preview-half-page-down'] = [[<Cmd>lua require('bqf.preview.handler').scroll(1, %d)<CR>]],
-        ['toggle-preview'] = [[<Cmd>lua require('bqf.preview.handler').toggle(%d)<CR>]]
+    local actions = {
+        ['preview-half-page-up'] = function() phandler.scroll(-1, qwinid) end,
+        ['preview-half-page-down'] = function() phandler.scroll(1, qwinid) end,
+        ['toggle-preview'] = function() phandler.toggle(qwinid) end,
     }
 
     local bufnr = api.nvim_get_current_buf()
     for _, sect in ipairs(vim.split(bind, ',')) do
         local key, action = sect:match('([^:]+):([^:]+)')
-        local fmt = actionFmt[action]
-        if fmt then
+        local callback = actions[action]
+        if callback then
             local lhs = keyToLHS(key)
-            local rhs = fmt:format(qwinid)
-            api.nvim_buf_set_keymap(bufnr, 't', lhs, rhs, {nowait = true})
+            vim.keymap.set('t', lhs, callback, bufOpts({buf = bufnr, nowait = true}))
         end
     end
 
     if vim.o.mouse:match('[na]') ~= nil then
-        api.nvim_buf_set_keymap(bufnr, 'n', '<LeftMouse>',
-            [[<Cmd>lua require('bqf.preview.handler').mouseClick('t')<CR>]],
-            {nowait = true, noremap = false})
-        api.nvim_buf_set_keymap(bufnr, 'n', '<2-LeftMouse>',
-            [[<Cmd>lua require('bqf.preview.handler').mouseDoubleClick('t')<CR>]],
-            {nowait = true, noremap = false})
+        vim.keymap.set('n', '<LeftMouse>', function() phandler.mouseClick('t') end,
+            bufOpts({buf = bufnr, nowait = true}))
+        vim.keymap.set('n', '<2-LeftMouse>', function() phandler.mouseDoubleClick('t') end,
+            bufOpts({buf = bufnr, nowait = true}))
     end
 
-    if M.postHandle then
-        cmd([[
-            aug BqfFilterFzf
-                au BufWipeout <buffer> lua require('bqf.filter.fzf').postHandle()
-            aug END
-        ]])
+    local postHandle = M.postHandle
+    if postHandle then
+        api.nvim_create_autocmd('BufWipeout', bufOpts({
+            group = group,
+            buf = bufnr,
+            once = true,
+            callback = function()
+                postHandle()
+                -- fzf restores winrestcmd() after wiping its buffer. Defer
+                -- repairing preview floats resized by those numbered commands.
+                vim.schedule(function()
+                    local ps = require('bqf.preview.session'):get(qwinid)
+                    if ps then
+                        ps:restoreWinSize()
+                    end
+                end)
+            end
+        }))
     end
 end
 
@@ -515,8 +501,10 @@ function M.run()
     -- greater than 1000 items is worth using headless as stream to improve user experience
     local source = size > 1000 and sourceCmd or sourceList
 
-    local baseOpt = {'--color', 'gutter:-1', '--no-separator', '--scroll-off',
-        utils.scrolloff(qwinid)}
+    local baseOpt = vim.list_extend({}, defaultOpts)
+    vim.list_extend(baseOpt, {'--color', 'gutter:-1', '--no-separator', '--scroll-off',
+        utils.scrolloff(qwinid), '--no-wrap', '--gap', 0, '--margin', 0, '--padding', 0,
+        size <= 1000 and '--sync' or '--no-sync'})
 
     -- TODO
     -- ctx.fzf_extra_opts and ctx.fzf_action_for are used by myself, I'm not sure who wants them.
@@ -528,7 +516,7 @@ function M.run()
     end
     local expectKeys = table.concat(vim.tbl_keys(ctxActionFor or actionFor), ',')
     vim.list_extend(baseOpt, {
-        '--multi', '--ansi', '--delimiter', [[\|]], '--with-nth', '2..', '--nth', '3..,1,2',
+        '--multi', '--ansi', '--with-nth', '2..', '--nth', '3..,1,2',
         '--header-lines', 0, '--tiebreak', 'index', '--info', 'inline', '--prompt', prompt,
         '--no-border', '--layout', 'reverse-list', '--expect', expectKeys
     })
@@ -551,7 +539,7 @@ function M.run()
     }
 
     local tmpfile = fn.tempname()
-    vim.list_extend(opts.options, {'--preview-window', 0, '--preview', 'echo {1} >> ' .. tmpfile})
+    vim.list_extend(opts.options, {'--preview-window', 0, '--preview', 'echo {1} >> ' .. fn.shellescape(tmpfile)})
     local releaseCallback = watchFile(qwinid, tmpfile)
     M.postHandle = function()
         releaseCallback()
@@ -559,10 +547,14 @@ function M.run()
     end
     phandler.keepPreview()
 
-    cmd(('au BqfFilterFzf FileType fzf ++once %s'):format(
-        ([[lua require('bqf.filter.fzf').preHandle(%d, %d, %q)]]):format(qwinid, size, bind)))
+    api.nvim_create_autocmd('FileType', {
+        group = group,
+        pattern = 'fzf',
+        once = true,
+        callback = function() M.preHandle(qwinid, size, bind) end
+    })
 
-    fn.BqfFzfWrapper(opts)
+    fn['fzf#run'](fn['fzf#wrap'](opts))
 end
 
 local function init()
@@ -572,17 +564,27 @@ local function init()
     end
     assert(vim.g.loaded_fzf or fn.exists('*fzf#run') == 1,
         'fzf#run function not found. You also need Vim plugin from the main fzf repository')
-    version = getVersion()
+    local exec = fn['fzf#exec']
+    -- fzf#exec reuses its cached version check; the second argument disables
+    -- installation prompts for optional capabilities.
+    if pcall(exec, '0.58.0', 1) then
+        defaultOpts = {'--delimiter', '|'}
+    else
+        exec('0.56.3')
+        defaultOpts = {'--delimiter', [[\|]]}
+    end
+
+    if pcall(exec, '0.66.0', 1) then
+        vim.list_extend(defaultOpts, {'--gutter', ' '})
+    end
 
     config = require('bqf.config')
 
     local fzfConf = config.filter.fzf
+    ---@cast fzfConf BqfConfigFilterFzf
     actionFor, extraOpts = fzfConf.action_for, fzfConf.extra_opts
-    vim.validate({
-        action_for = {actionFor, 'table'},
-        extra_opts = {extraOpts, 'table'},
-        version = {version, 'string', 'version string'}
-    })
+    validate('action_for', actionFor, 'table')
+    validate('extra_opts', extraOpts, 'table')
 
     filterActions(actionFor)
 
@@ -591,16 +593,7 @@ local function init()
     base = require('bqf.filter.base')
     qfs = require('bqf.qfwin.session')
     isWindows = utils.isWindows()
-
-    cmd([[
-        aug BqfFilterFzf
-            au!
-        aug END
-
-        function! BqfFzfWrapper(opts) abort
-            call fzf#run(fzf#wrap(a:opts))
-        endfunction
-    ]])
+    group = api.nvim_create_augroup('BqfFilterFzf', {clear = true})
 end
 
 init()
