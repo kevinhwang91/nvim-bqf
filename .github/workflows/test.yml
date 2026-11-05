@@ -1,0 +1,67 @@
+name: Neovim compatibility
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        neovim: [v0.10.4, v0.11.0, v0.12.0, stable, nightly]
+        fzf: [v0.56.3, v0.74.5]
+    defaults:
+      run:
+        working-directory: nvim-bqf
+    env:
+      NVIM_LOG_FILE: /tmp/bqf-nvim.log
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: nvim-bqf
+          persist-credentials: false
+      - name: Install Neovim
+        env:
+          NEOVIM_VERSION: ${{ matrix.neovim }}
+        run: |
+          if [[ "$NEOVIM_VERSION" == stable ]]; then
+            release=latest/download
+          else
+            release="download/$NEOVIM_VERSION"
+          fi
+          curl -fsSL "https://github.com/neovim/neovim/releases/$release/nvim-linux-x86_64.tar.gz" -o /tmp/nvim.tar.gz
+          mkdir -p /tmp/bqf-neovim
+          tar -xzf /tmp/nvim.tar.gz -C /tmp/bqf-neovim --strip-components=1
+          echo /tmp/bqf-neovim/bin >> "$GITHUB_PATH"
+      - name: Install fzf and its Vim runtime
+        env:
+          FZF_VERSION: ${{ matrix.fzf }}
+        run: |
+          git clone --depth 1 --branch "$FZF_VERSION" https://github.com/junegunn/fzf.git build/fzf
+          build/fzf/install --bin
+          echo "$PWD/build/fzf/bin" >> "$GITHUB_PATH"
+      - name: Install Lua language server
+        run: |
+          curl -fsSL https://github.com/LuaLS/lua-language-server/releases/download/3.14.0/lua-language-server-3.14.0-linux-x64.tar.gz -o /tmp/lua-language-server.tar.gz
+          mkdir -p /tmp/bqf-lua-language-server
+          tar -xzf /tmp/lua-language-server.tar.gz -C /tmp/bqf-lua-language-server
+          echo /tmp/bqf-lua-language-server/bin >> "$GITHUB_PATH"
+      - name: Versions
+        run: |
+          nvim --version
+          fzf --version
+      - name: Regression and real input tests
+        run: make test FZF_RTP="$PWD/build/fzf"
+      - name: Lua diagnostics including hints
+        # Complete API and uv type definitions are bundled starting with 0.12.
+        if: matrix.fzf == 'v0.74.5' && matrix.neovim != 'v0.10.4' && matrix.neovim != 'v0.11.0'
+        run: make lint
