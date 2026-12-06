@@ -565,12 +565,12 @@ local function init()
     assert(vim.g.loaded_fzf or fn.exists('*fzf#run') == 1,
         'fzf#run function not found. You also need Vim plugin from the main fzf repository')
     local exec = fn['fzf#exec']
+    exec('0.56.3')
     -- fzf#exec reuses its cached version check; the second argument disables
     -- installation prompts for optional capabilities.
     if pcall(exec, '0.58.0', 1) then
-        defaultOpts = {'--delimiter', '|'}
+        defaultOpts = {'--style', 'default', '--delimiter', '|'}
     else
-        exec('0.56.3')
         defaultOpts = {'--delimiter', [[\|]]}
     end
 
