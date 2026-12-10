@@ -33,7 +33,9 @@ source isolation, error cleanup and repeated reopen behavior.
   check; it intentionally replaces byte-for-byte preview-text comparison.
 - Native highlighters receive the actual parser. The temporary callback adapter
   retains shared dispatch and explicit listener removal, avoiding callback growth
-  without creating parser views. Direct and recursive callback groups stay distinct.
+  without creating parser views. Its return value lets Neovim 0.13 unregister
+  the preview listener during highlighter destruction. Direct and recursive
+  callback groups stay distinct.
 - The exported `disableActive()` helper is restored. Before a buffer unload it
   drops active/listener references without running a separate highlighter destroy
   pass. Closing a preview still uses `stop()` for complete native cleanup.

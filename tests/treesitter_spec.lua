@@ -15,7 +15,7 @@ T.test('bundled Tree-sitter works without nvim-treesitter and preserves source p
     local parser = assert(vim.treesitter.get_parser(source))
     local sourceHighlighter = vim.treesitter.highlighter.active[source]
     local sourceTree = parser:parse()[1]
-    local qwin = T.list('qf', {{bufnr = source, lnum = 1, col = 1, text = 'lua'}})
+    local qwin, sourceWin = T.list('qf', {{bufnr = source, lnum = 1, col = 1, text = 'lua'}})
     local ps = T.preview(qwin)
     T.wait(function() return ps.syntax end)
     assert(#captures(ps:floatBufnr(), 0, 0) > 0, 'preview has no Tree-sitter captures')
@@ -23,10 +23,12 @@ T.test('bundled Tree-sitter works without nvim-treesitter and preserves source p
     T.eq(sourceTree, vim.treesitter.highlighter.active[ps:floatBufnr()].tree:parse()[1])
     T.eq(sourceHighlighter, vim.treesitter.highlighter.active[source])
     assert(parser == vim.treesitter.get_parser(source), 'source parser was replaced')
-    require('bqf').hidePreviewWindow()
+    local previewWin = ps:floatWinid()
+    api.nvim_set_current_win(sourceWin)
+    T.eq(false, api.nvim_win_is_valid(previewWin))
     T.eq(0, #T.captures(ps:floatBufnr(), 0, 0))
     assert(#captures(source, 0, 0) > 0, 'closing preview stopped source highlighting')
-    require('bqf').showPreviewWindow()
+    api.nvim_set_current_win(qwin)
     ps = T.preview(qwin)
     T.wait(function() return ps.syntax end)
     assert(#captures(ps:floatBufnr(), 0, 0) > 0, 'reopened preview lost highlights')

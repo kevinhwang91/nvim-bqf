@@ -79,8 +79,8 @@ local function detach(bufnr)
         return
     end
     bindings[bufnr] = nil
-    for _, listener in ipairs(binding.listeners) do
-        listener.group.listeners[listener.callbacks] = nil
+    for _, unregister in ipairs(binding.unregisterCallbacks) do
+        unregister()
     end
     return binding
 end
@@ -109,7 +109,7 @@ end
 
 local function highlight(parser, source, target)
     M.stop(target)
-    local binding = {source = source, listeners = {}}
+    local binding = {source = source, unregisterCallbacks = {}}
     bindings[target] = binding
     -- Keep the original parser binding, including preview-buffer parser caches.
     -- Scope both temporary overrides to construction and restore them on errors.
@@ -127,7 +127,11 @@ local function highlight(parser, source, target)
             end
         end
         local group = register(parser, routed, recursive, nativeRegister)
-        binding.listeners[#binding.listeners + 1] = {group = group, callbacks = routed}
+        local function unregister()
+            group.listeners[routed] = nil
+        end
+        binding.unregisterCallbacks[#binding.unregisterCallbacks + 1] = unregister
+        return unregister
     end
     local ok, highlighter = pcall(ts.highlighter.new, parser)
     parser._source = originalSource
