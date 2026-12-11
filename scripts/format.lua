@@ -33,7 +33,7 @@ local ok, err = xpcall(function()
         vim.bo[buf].filetype = 'lua'
         assert(vim.lsp.buf_attach_client(buf, clientId), 'could not attach formatter: ' .. path)
         local responses, requestError = vim.lsp.buf_request_sync(buf, 'textDocument/formatting', {
-            textDocument = {uri = vim.uri_from_bufnr(buf)},
+            textDocument = vim.lsp.util.make_text_document_params(buf),
             -- LuaLS uses .editorconfig when client indentation overrides are absent.
             options = vim.empty_dict(),
         }, 15000)
