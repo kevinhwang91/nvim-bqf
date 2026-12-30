@@ -240,20 +240,19 @@ local function revertOpeningWins(qwinid, pwinid, qfPos, layoutCallback)
     keepContext(function()
         for _, winid in ipairs(wpos.findAdjacentWins(qwinid, pwinid)) do
             if utils.isWinValid(winid) then
-                local scrollOff = utils.scrolloff(winid)
-                if scrollOff ~= 0 then
-                    -- turn off scrolloff to prepare for guessing bwrow
-                    vim.wo[winid].scrolloff = 0
+                if utils.scrolloff(winid) ~= 0 then
+                    -- Preserve the local value, including -1 for inherited scrolloff.
+                    local scrollOff = vim.wo[winid][0].scrolloff
+                    vim.wo[winid][0].scrolloff = 0
                     local restoreWinid = winid
                     api.nvim_create_autocmd('WinLeave', {
                         group = group,
                         once = true,
                         callback = function()
-                            vim.schedule(function()
-                                if api.nvim_win_is_valid(restoreWinid) then
-                                    vim.wo[restoreWinid].scrolloff = scrollOff
-                                end
-                            end)
+                            -- A quickfix jump can replace the buffer before a scheduled restore runs.
+                            if api.nvim_win_is_valid(restoreWinid) then
+                                vim.wo[restoreWinid][0].scrolloff = scrollOff
+                            end
                         end
                     })
                 end
