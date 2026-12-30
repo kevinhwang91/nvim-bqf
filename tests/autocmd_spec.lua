@@ -112,3 +112,28 @@ T.test('leaving quickfix restores scrolloff and a cursor originally at the botto
     T.eq(0, T.eventCount('BqfMagicWin', 'WinLeave'))
     vim.wo.scrolloff = 0
 end)
+
+T.test('jumping to a new quickfix buffer keeps scrolloff local to each buffer', function()
+    local original = vim.go.scrolloff
+    vim.go.scrolloff = 7
+    local first = T.buffer({'first'})
+    local second = T.buffer({'second'})
+    api.nvim_set_current_buf(second)
+    vim.wo[0][0].scrolloff = 5
+    api.nvim_set_current_buf(first)
+    vim.wo[0][0].scrolloff = -1
+
+    local qwin, source = T.list('qf', {{bufnr = first, lnum = 1}, {bufnr = second, lnum = 1}})
+    T.preview(qwin)
+    require('bqf.qfwin.handler').open(false, nil, qwin, 2)
+    T.eq(source, api.nvim_get_current_win())
+    T.eq(second, api.nvim_get_current_buf())
+    local done = false
+    vim.schedule(function() done = true end)
+    T.wait(function() return done end)
+    local secondOffset = vim.wo[0][0].scrolloff
+    api.nvim_set_current_buf(first)
+    local firstOffset = vim.wo[0][0].scrolloff
+    vim.go.scrolloff = original
+    T.eq({-1, 5}, {firstOffset, secondOffset})
+end)
